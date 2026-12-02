@@ -87,3 +87,12 @@ Tệp style.json (tối đa 4 KB) thay đổi các thuộc tính hiển thị c�
     }
 
 Chỉ cần khai báo các trường muốn đổi. Màu dùng mã hex sáu chữ số. font nhận sans hoặc serif. captionSize từ 30 đến 48 và được tính theo khung rộng 720 px. captionPosition từ 10 đến 26, tính theo phần trăm từ đáy. captionMode nhận plain hoặc keyword. effects nhận none, soft hoặc lively.
+
+### Tạo Shorts qua Claude Code
+
+Cài Claude Code CLI chính thức trên máy chạy Studio và xác thực trong CLI bằng thông tin xác thực của bạn. Kiểm tra bằng claude auth status. Trong thư viện, chọn **Tạo qua Claude Code**, phong cách, tỷ lệ và phạm vi dữ liệu gửi Anthropic.
+
+- **Chỉ mốc thời gian và tín hiệu highlight** gửi thời lượng, mốc chuyển cảnh và đỉnh âm lượng. Phụ đề được giữ trên máy và ghép vào MP4 tại đây.
+- **Thêm phụ đề và SKILL.md** cho phép gửi thêm trích đoạn phụ đề và nội dung Markdown được chọn để Claude Code biên tập theo ngữ cảnh.
+
+Studio dùng Claude Code để chọn đoạn và lên kế hoạch. Remotion dựng video trên máy. Tiến độ trên thẻ video hiển thị Claude Code, và clip hoàn chỉnh tự xuất hiện trong thư viện.

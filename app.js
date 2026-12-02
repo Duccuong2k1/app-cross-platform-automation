@@ -106,12 +106,13 @@ function card(video) {
     (renderingShorts.has(video.id) ? 'Đang xuất clip' : progress) + ' · ' + shortEditors[session.options.editor] + '</span>' +
     (session.stage !== 'done' ? '<button class="icon-button" data-resume-short="' + video.id + '"' + (renderingShorts.has(video.id) ? ' disabled' : '') + '>Tiếp tục</button>' : '') + '</div>' : ''
   const codexRun = store.codexRuns?.[video.id]
-  const codexProgress = codexRun && { analyzing:'Đang phân tích video · Codex', planning:'Codex đang chọn highlight', exporting:'Remotion đang dựng MP4 · Codex', done:'Đã xuất ' + codexRun.count + ' clip · Codex', failed:'Tạo Shorts qua Codex gặp lỗi' }[codexRun.stage]
+  const editorLabel = codexRun?.editor === 'claude-code' ? 'Claude Code' : 'Codex'
+  const codexProgress = codexRun && { analyzing:'Đang phân tích video', planning:'Đang chọn highlight', exporting:'Remotion đang dựng MP4', done:'Đã xuất ' + codexRun.count + ' clip', failed:'Tạo Shorts gặp lỗi' }[codexRun.stage] + ' · ' + editorLabel
   const codexStatus = codexProgress ? '<div class="card-ai-status"><span class="badge ' + (codexRun.stage === 'failed' ? 'failed' : codexRun.stage === 'done' ? 'published' : 'scheduled') + '">' + codexProgress + (Object.hasOwn(presets,codexRun.preset) ? ' · ' + presets[codexRun.preset].label : '') + '</span></div>' + (codexRun.message ? '<p class="meta">' + escape(codexRun.message) + '</p>' : '') : ''
   const localProgress = localShortRuns.get(video.id)
   const localStatus = localProgress ? '<div class="card-ai-status"><span class="badge">' + escape(localProgress) + '</span></div>' : ''
   const aiActions = demo ? '' : '<div class="card-ai" aria-label="Trợ lý tạo Shorts"><span>' + icon('bolt') + ' Tạo Shorts với AI</span>' +
-    '<button data-shorts="' + video.id + '" data-codex-shorts="1">Tạo qua Codex</button><button data-shorts="' + video.id + '" data-editor="claude">Claude</button></div><div class="card-ai"><button data-shorts="' + video.id + '">Tạo tự động theo thời lượng</button></div>' + codexStatus + localStatus + aiStatus
+    '<button data-shorts="' + video.id + '" data-codex-shorts="codex">Tạo qua Codex</button><button data-shorts="' + video.id + '" data-codex-shorts="claude-code">Tạo qua Claude Code</button></div><div class="card-ai"><button data-shorts="' + video.id + '">Tạo tự động theo thời lượng</button></div>' + codexStatus + localStatus + aiStatus
   return '<article class="card" data-video="' + video.id + '">' + preview + '<div class="card-body"><h3>' + escape(video.title) + '</h3><div class="card-meta"><p class="meta">' + (demo ? 'Video mẫu · 9:16' : date(video.created)) + '</p>' + (demo ? '' : status) + '</div><div class="card-foot"><div class="brands">' + (channels.map(platformIcon).join('') || 'Chưa chọn kênh') + '</div><div class="card-actions"><button class="icon-button" data-edit="' + video.id + '">Chỉnh sửa</button>' + (demo ? '' : '<button class="icon-button delete-video" data-delete="' + video.id + '">Xóa</button>') + '</div></div>' + aiActions + '</div></article>'
 }
 function drawCards() {
@@ -209,17 +210,31 @@ async function readEditFile(file, limit, extension) {
   if (!file.name.toLowerCase().endsWith(extension) || file.size > limit) throw new Error('Chọn tệp ' + extension + ' tối đa ' + limit/1000 + ' KB.')
   return (await file.text()).trim()
 }
-function codexShortSetup(id) {
+function codexShortSetup(id, editor) {
+  const claude = editor === 'claude-code'
+  const label = claude ? 'Claude Code' : 'Codex'
   const video = store.videos.find(item => item.id === id)
   if (!video) return
   const run = store.codexRuns?.[id]
-  if (run && ['analyzing','planning','exporting'].includes(run.stage)) { notice('Codex đang xử lý video này.'); return }
+  if (run && ['analyzing','planning','exporting'].includes(run.stage)) { notice('Video này đang được xử lý.'); return }
   const options = Object.entries(presets).map(([key,preset]) => '<label class="preset-option"><input type="radio" name="preset" value="' + key + '"' + (key === (presets[run?.preset] ? run.preset : defaultPreset) ? ' checked' : '') + '><span><b>' + preset.label + '</b><small>' + preset.summary + '</small></span></label>').join('')
-  modal('Dựng Shorts qua Codex', '<p>' + escape(video.title) + '</p><form class="style-editor"><div class="style-editor-controls"><fieldset class="preset-list"><legend>Phong cách biên tập</legend>' + options + '</fieldset><div class="split"><label>Số clip<input name="count" type="number" min="1" max="12" value="3" required></label><label>Số giây mục tiêu<input name="seconds" type="number" min="1" max="180" value="30" required></label></div><label>Tỷ lệ video<select name="aspect">' + aspectOptions() + '</select></label><details class="style-files"><summary>Nhập skill và kiểu chữ riêng</summary><label>Hướng dẫn biên tập (.md)<input type="file" name="skill" accept=".md,text/markdown"></label><label>Kiểu chữ, màu và phụ đề (.json)<input type="file" name="styleFile" accept=".json,application/json"></label><p id="styleFileFeedback" role="status"></p></details></div><div class="style-preview-section"><h3>Xem thử phong cách</h3><div class="style-preview"><video muted playsinline preload="metadata" src="/media/' + id + '#t=0.001"></video><div class="style-preview-hook"></div><div class="style-preview-caption"><span></span></div></div><small>Chữ minh họa cho clip xuất.</small></div><p class="style-editor-consent">Khi bấm tạo, Clipflow gửi mốc highlight, trích đoạn phụ đề và hướng dẫn .md bạn chọn tới OpenAI qua Codex. Remotion áp dụng màu và kiểu chữ trên máy.</p><div class="actions style-editor-actions"><button class="primary">Đồng ý và tạo Shorts</button></div></form>')
+  const shareOptions = claude ? '<label>Phạm vi dữ liệu gửi Anthropic<select name="shareMode"><option value="timing">Chỉ mốc thời gian và tín hiệu highlight</option><option value="content">Thêm phụ đề và SKILL.md</option></select></label>' : ''
+  modal('Dựng Shorts qua ' + label, '<p>' + escape(video.title) + '</p><form class="style-editor"><div class="style-editor-controls"><fieldset class="preset-list"><legend>Phong cách biên tập</legend>' + options + '</fieldset><div class="split"><label>Số clip<input name="count" type="number" min="1" max="12" value="3" required></label><label>Số giây mục tiêu<input name="seconds" type="number" min="1" max="180" value="30" required></label></div><label>Tỷ lệ video<select name="aspect">' + aspectOptions() + '</select></label>' + shareOptions + '<details class="style-files"><summary>Nhập skill và kiểu chữ riêng</summary><label>Hướng dẫn biên tập (.md)<input type="file" name="skill" accept=".md,text/markdown"></label><label>Kiểu chữ, màu và phụ đề (.json)<input type="file" name="styleFile" accept=".json,application/json"></label><p id="styleFileFeedback" role="status"></p></details></div><div class="style-preview-section"><h3>Xem thử phong cách</h3><div class="style-preview"><video muted playsinline preload="metadata" src="/media/' + id + '#t=0.001"></video><div class="style-preview-hook"></div><div class="style-preview-caption"><span></span></div></div><small>Chữ minh họa cho clip xuất.</small></div><p class="style-editor-consent"></p><div class="actions style-editor-actions"><button class="primary">Đồng ý và tạo Shorts</button></div></form>')
   const form = dialog.querySelector('.style-editor')
   const preview = form.querySelector('.style-preview')
   const player = preview.querySelector('video')
   const fileFeedback = form.querySelector('#styleFileFeedback')
+  const skillInput = form.elements.skill
+  function syncDisclosure() {
+    const timing = claude && form.elements.shareMode.value === 'timing'
+    skillInput.disabled = timing
+    form.querySelector('.style-editor-consent').textContent = claude
+      ? timing ? 'Claude Code gửi mốc thời gian, chuyển cảnh và đỉnh âm lượng tới Anthropic. Phụ đề được giữ và ghép trên máy.'
+        : 'Claude Code gửi mốc highlight, trích đoạn phụ đề và nội dung SKILL.md bạn chọn tới Anthropic. Remotion xuất MP4 trên máy.'
+      : 'Clipflow gửi mốc highlight, trích đoạn phụ đề và nội dung SKILL.md bạn chọn tới OpenAI qua Codex. Remotion xuất MP4 trên máy.'
+  }
+  form.elements.shareMode?.addEventListener('change',syncDisclosure)
+  syncDisclosure()
   let previewRequest = 0
   async function readStyle() {
     const content = await readEditFile(form.elements.styleFile.files[0],4000,'.json')
@@ -270,11 +285,11 @@ function codexShortSetup(id) {
   player.addEventListener('loadedmetadata',refreshPreview)
   void refreshPreview()
   formAction(async fields => {
-    const [skill,styleOverrides] = await Promise.all([readEditFile(form.elements.skill.files[0],20000,'.md'),readStyle()])
+    const [skill,styleOverrides] = await Promise.all([readEditFile(skillInput.disabled ? null : skillInput.files[0],20000,'.md'),readStyle()])
     const preset = fields.get('preset')
     resolveStyle(preset,styleOverrides)
     if (new TextEncoder().encode(JSON.stringify(skill)).length > 23000) throw new Error('Hãy rút gọn SKILL.md để gửi qua Codex.')
-    const result = await post('/api/videos/' + id + '/shorts/codex',{ count:Number(fields.get('count')), seconds:Number(fields.get('seconds')), aspect:fields.get('aspect'), shareSubtitles:true,preset,skill,styleOverrides })
+    const result = await post('/api/videos/' + id + '/shorts/' + editor,{ count:Number(fields.get('count')), seconds:Number(fields.get('seconds')), aspect:fields.get('aspect'), shareSubtitles:!claude,shareMode:fields.get('shareMode'),preset,skill,styleOverrides })
     store.codexRuns ??= {}
     store.codexRuns[id] = result
     if (form.isConnected && dialog.open) dialog.close()
@@ -529,7 +544,7 @@ document.addEventListener('click', async event => {
   const data = button.dataset
   if (data.filter) { filter = data.filter; render() }
   if (data.edit) editVideo(data.edit)
-  if (data.codexShorts) { codexShortSetup(data.shorts); return }
+  if (data.codexShorts) { codexShortSetup(data.shorts,data.codexShorts); return }
   if (data.shorts) {
     const session = shortSessions.get(data.shorts)
     if (renderingShorts.has(data.shorts)) { notice('Clipflow đang xuất clip cho video này.'); return }

@@ -227,25 +227,29 @@ const server = http.createServer(async (req, res) => {
       await save()
       return send(res, video, 201)
     }
-    const codexShorts = /^\/api\/videos\/([a-f0-9-]+)\/shorts\/codex$/.exec(route)
+    const codexShorts = /^\/api\/videos\/([a-f0-9-]+)\/shorts\/(codex|claude-code)$/.exec(route)
     if (req.method === 'POST' && codexShorts) {
       const input = await body(req)
       const video = state.videos.find(item => item.id === codexShorts[1])
       if (!video || deleting.has(video.id)) throw fail(404, 'Không tìm thấy video.')
       if (editing.has(video.id)) throw fail(409, 'Video đang được xử lý.')
-      if (input.shareSubtitles !== true) throw fail(400, 'Hãy xác nhận gửi thông tin biên tập tới Codex.')
+      const editor = codexShorts[2]
+      const shareMode = editor === 'claude-code' ? input.shareMode : 'content'
+      if (editor === 'claude-code' ? !['timing','content'].includes(shareMode) : input.shareSubtitles !== true) {
+        throw fail(400, 'Hãy xác nhận phạm vi dữ liệu gửi tới trợ lý đã chọn.')
+      }
       if (!Number.isInteger(input.count) || input.count < 1 || input.count > 12 ||
           !Number.isInteger(input.seconds) || input.seconds < 1 || input.seconds > 180) {
         throw fail(400, 'Chọn 1–12 clip và thời lượng từ 1 đến 180 giây.')
       }
       const aspect = resolveAspect(input.aspect,input.vertical,defaultAspect)
       const preset = input.preset ?? defaultPreset
-      const skill = input.skill ?? ''
+      const skill = shareMode === 'timing' ? '' : input.skill ?? ''
       let style
       if (typeof skill !== 'string' || Buffer.byteLength(skill,'utf8') > 20000) throw fail(400, 'SKILL.md tối đa 20 KB.')
       try { style = resolveStyle(preset,input.styleOverrides) } catch (error) { throw fail(400,error.message) }
       editing.add(video.id)
-      const run = { stage:'analyzing',preset }
+      const run = { stage:'analyzing',preset,editor,shareMode }
       state.codexRuns[video.id] = run
       void (async () => {
         try {
@@ -255,7 +259,7 @@ const server = http.createServer(async (req, res) => {
           const analysis = await analyzeSource(file,data,duration)
           run.stage = 'planning'
           await save()
-          const segments = await chooseHighlights({ ...input,preset,skill },video,duration,analysis)
+          const segments = await chooseHighlights({ ...input,preset,skill,editor,shareMode },video,duration,analysis)
           run.stage = 'exporting'
           await save()
           const mediaUrl = 'http://127.0.0.1:' + port + '/media/' + video.id
