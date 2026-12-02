@@ -52,7 +52,7 @@ Facebook Login liên kết hồ sơ Facebook. TikTok Login Kit liên kết hồ 
 
 ## Tạo Shorts từ video dài
 
-Trong thư viện, mở **Chỉnh sửa → Tạo Shorts**, chọn từ 1 đến 12 clip và thời lượng mục tiêu (tối đa 180 giây mỗi clip). Có thể sửa mốc bắt đầu, kết thúc và tên từng clip trước khi xuất, rồi chọn khung dọc 9:16 cắt giữa hoặc giữ tỷ lệ gốc. Bộ clip được lưu vào thư viện. Tính năng cần cả FFmpeg và FFprobe trên PATH hoặc qua hai biến FFMPEG_PATH và FFPROBE_PATH.
+Trong thư viện, mở **Chỉnh sửa → Tạo Shorts**, chọn từ 1 đến 12 clip và thời lượng mục tiêu (tối đa 180 giây mỗi clip). Có thể sửa mốc bắt đầu, kết thúc và tên từng clip trước khi xuất, rồi chọn tỷ lệ 9:16, 4:5, 3:4, 1:1, 4:3, 16:9, 21:9 hoặc giữ tỷ lệ gốc. Các tỷ lệ đặt sẵn cắt giữa khung nguồn. Bộ clip được lưu vào thư viện. Tính năng cần cả FFmpeg và FFprobe trên PATH hoặc qua hai biến FFMPEG_PATH và FFPROBE_PATH.
 
 Chế độ chia theo thời lượng chạy cục bộ. Để dùng tài khoản ChatGPT hoặc Claude, chọn trợ lý trên thẻ video, nhập ghi chú có mốc thời gian nếu có, rồi nhấn **Mở ChatGPT** hoặc **Mở Claude**. Clipflow mở trang chat và chuẩn bị yêu cầu để bạn dán và gửi. Luồng này dùng tài khoản web của bạn và không cần API key.
 

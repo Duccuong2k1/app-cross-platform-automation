@@ -1,3 +1,4 @@
+import { defaultAspect,videoFormats } from './video-formats.js'
 import { postcardCaptionParts } from './postcard-captions.js'
 import { presets, defaultPreset, resolveStyle, captionParts, fontFamily } from './edit-styles.js'
 
@@ -199,6 +200,10 @@ function editVideo(id) {
   })
 }
 const shortEditors = { even:'Chia theo thời lượng', chatgpt:'ChatGPT', claude:'Claude' }
+function aspectOptions(selected = defaultAspect) {
+  return Object.entries(videoFormats).map(([key,format]) => '<option value="' + key + '"' + (key === selected ? ' selected' : '') + '>' + format.label + '</option>').join('')
+}
+
 async function readEditFile(file, limit, extension) {
   if (!file) return ''
   if (!file.name.toLowerCase().endsWith(extension) || file.size > limit) throw new Error('Chọn tệp ' + extension + ' tối đa ' + limit/1000 + ' KB.')
@@ -210,7 +215,7 @@ function codexShortSetup(id) {
   const run = store.codexRuns?.[id]
   if (run && ['analyzing','planning','exporting'].includes(run.stage)) { notice('Codex đang xử lý video này.'); return }
   const options = Object.entries(presets).map(([key,preset]) => '<label class="preset-option"><input type="radio" name="preset" value="' + key + '"' + (key === (presets[run?.preset] ? run.preset : defaultPreset) ? ' checked' : '') + '><span><b>' + preset.label + '</b><small>' + preset.summary + '</small></span></label>').join('')
-  modal('Dựng Shorts qua Codex', '<p>' + escape(video.title) + '</p><form class="style-editor"><div class="style-editor-controls"><fieldset class="preset-list"><legend>Phong cách biên tập</legend>' + options + '</fieldset><div class="split"><label>Số clip<input name="count" type="number" min="1" max="12" value="3" required></label><label>Số giây mục tiêu<input name="seconds" type="number" min="1" max="180" value="30" required></label></div><label>Tỷ lệ video<select name="aspect"><option value="vertical">Dọc 9:16</option><option value="original">Giữ tỷ lệ gốc</option></select></label><details class="style-files"><summary>Nhập skill và kiểu chữ riêng</summary><label>Hướng dẫn biên tập (.md)<input type="file" name="skill" accept=".md,text/markdown"></label><label>Kiểu chữ, màu và phụ đề (.json)<input type="file" name="styleFile" accept=".json,application/json"></label><p id="styleFileFeedback" role="status"></p></details></div><div class="style-preview-section"><h3>Xem thử phong cách</h3><div class="style-preview"><video muted playsinline preload="metadata" src="/media/' + id + '#t=0.001"></video><div class="style-preview-hook"></div><div class="style-preview-caption"><span></span></div></div><small>Chữ minh họa cho clip xuất.</small></div><p class="style-editor-consent">Khi bấm tạo, Clipflow gửi mốc highlight, trích đoạn phụ đề và hướng dẫn .md bạn chọn tới OpenAI qua Codex. Remotion áp dụng màu và kiểu chữ trên máy.</p><div class="actions style-editor-actions"><button class="primary">Đồng ý và tạo Shorts</button></div></form>')
+  modal('Dựng Shorts qua Codex', '<p>' + escape(video.title) + '</p><form class="style-editor"><div class="style-editor-controls"><fieldset class="preset-list"><legend>Phong cách biên tập</legend>' + options + '</fieldset><div class="split"><label>Số clip<input name="count" type="number" min="1" max="12" value="3" required></label><label>Số giây mục tiêu<input name="seconds" type="number" min="1" max="180" value="30" required></label></div><label>Tỷ lệ video<select name="aspect">' + aspectOptions() + '</select></label><details class="style-files"><summary>Nhập skill và kiểu chữ riêng</summary><label>Hướng dẫn biên tập (.md)<input type="file" name="skill" accept=".md,text/markdown"></label><label>Kiểu chữ, màu và phụ đề (.json)<input type="file" name="styleFile" accept=".json,application/json"></label><p id="styleFileFeedback" role="status"></p></details></div><div class="style-preview-section"><h3>Xem thử phong cách</h3><div class="style-preview"><video muted playsinline preload="metadata" src="/media/' + id + '#t=0.001"></video><div class="style-preview-hook"></div><div class="style-preview-caption"><span></span></div></div><small>Chữ minh họa cho clip xuất.</small></div><p class="style-editor-consent">Khi bấm tạo, Clipflow gửi mốc highlight, trích đoạn phụ đề và hướng dẫn .md bạn chọn tới OpenAI qua Codex. Remotion áp dụng màu và kiểu chữ trên máy.</p><div class="actions style-editor-actions"><button class="primary">Đồng ý và tạo Shorts</button></div></form>')
   const form = dialog.querySelector('.style-editor')
   const preview = form.querySelector('.style-preview')
   const player = preview.querySelector('video')
@@ -228,15 +233,18 @@ function codexShortSetup(id) {
     try { style = resolveStyle(key,await readStyle()) }
     catch (error) { style = resolveStyle(key); message = error.message }
     if (!form.isConnected || request !== previewRequest) return
-    const original = form.elements.aspect.value === 'original' && player.videoWidth && player.videoHeight
-    preview.style.aspectRatio = original ? player.videoWidth + ' / ' + player.videoHeight : '9 / 16'
+    const format = videoFormats[form.elements.aspect.value]
+    const width = format.width || player.videoWidth || 720
+    const height = format.height || player.videoHeight || 1280
+    preview.style.aspectRatio = width + ' / ' + height
+    preview.style.setProperty('--edit-short-side',Math.min(1,height/width))
     preview.dataset.preset = key
     preview.style.setProperty('--edit-accent',style.accent)
     preview.style.setProperty('--edit-text',style.text)
     preview.style.setProperty('--edit-background',style.background)
     preview.style.setProperty('--edit-font',fontFamily(style))
     preview.style.setProperty('--edit-caption-bottom',style.captionPosition+'%')
-    preview.style.setProperty('--edit-caption-size',(style.captionSize/7.2)+'cqw')
+    preview.style.setProperty('--edit-caption-size',(style.captionSize/7.2*Math.min(1,height/width))+'cqw')
     const hook = preview.querySelector('.style-preview-hook')
     hook.replaceChildren(...presets[key].sampleHook.split(' / ').map(text => {
       const line = document.createElement('span')
@@ -266,7 +274,7 @@ function codexShortSetup(id) {
     const preset = fields.get('preset')
     resolveStyle(preset,styleOverrides)
     if (new TextEncoder().encode(JSON.stringify(skill)).length > 23000) throw new Error('Hãy rút gọn SKILL.md để gửi qua Codex.')
-    const result = await post('/api/videos/' + id + '/shorts/codex',{ count:Number(fields.get('count')), seconds:Number(fields.get('seconds')), vertical:fields.get('aspect') === 'vertical', shareSubtitles:true,preset,skill,styleOverrides })
+    const result = await post('/api/videos/' + id + '/shorts/codex',{ count:Number(fields.get('count')), seconds:Number(fields.get('seconds')), aspect:fields.get('aspect'), shareSubtitles:true,preset,skill,styleOverrides })
     store.codexRuns ??= {}
     store.codexRuns[id] = result
     if (form.isConnected && dialog.open) dialog.close()
@@ -277,13 +285,14 @@ function codexShortSetup(id) {
 function shortSetup(id, existing = {}) {
   const video = store.videos.find(item => item.id === id)
   if (!video) return
-  modal('Tạo Shorts', '<p>' + escape(video.title) + '</p><form><div class="split"><label>Số clip<input name="count" type="number" min="1" max="12" required value="' + (existing.count || 3) + '"></label><label>Số giây mục tiêu mỗi clip<input name="seconds" type="number" min="1" max="180" required value="' + (existing.seconds || 30) + '"></label></div><label>Cách chọn đoạn<select name="editor">' + Object.entries(shortEditors).map(([key,label]) => '<option value="' + key + '">' + label + '</option>').join('') + '</select></label><p id="shortGuidance"></p><div class="short-ai" hidden><label>Bản chép lời hoặc ghi chú theo mốc thời gian<textarea name="context" maxlength="9000" rows="4" placeholder="0:00 Giới thiệu&#10;1:25 Mẹo chính…">' + escape(existing.context || '') + '</textarea></label><label>Yêu cầu biên tập<textarea name="instruction" maxlength="1000" rows="2" placeholder="Ví dụ: ưu tiên các đoạn có hướng dẫn cụ thể">' + escape(existing.instruction || '') + '</textarea></label></div><div class="actions"><button class="primary">Tạo danh sách đoạn cắt</button></div></form>')
+  modal('Tạo Shorts', '<p>' + escape(video.title) + '</p><form><div class="split"><label>Số clip<input name="count" type="number" min="1" max="12" required value="' + (existing.count || 3) + '"></label><label>Số giây mục tiêu mỗi clip<input name="seconds" type="number" min="1" max="180" required value="' + (existing.seconds || 30) + '"></label></div><label id="localAspect">Tỷ lệ video<select name="aspect">' + aspectOptions(existing.aspect) + '</select></label><label>Cách chọn đoạn<select name="editor">' + Object.entries(shortEditors).map(([key,label]) => '<option value="' + key + '">' + label + '</option>').join('') + '</select></label><p id="shortGuidance"></p><div class="short-ai" hidden><label>Bản chép lời hoặc ghi chú theo mốc thời gian<textarea name="context" maxlength="9000" rows="4" placeholder="0:00 Giới thiệu&#10;1:25 Mẹo chính…">' + escape(existing.context || '') + '</textarea></label><label>Yêu cầu biên tập<textarea name="instruction" maxlength="1000" rows="2" placeholder="Ví dụ: ưu tiên các đoạn có hướng dẫn cụ thể">' + escape(existing.instruction || '') + '</textarea></label></div><div class="actions"><button class="primary">Tạo danh sách đoạn cắt</button></div></form>')
   const form = dialog.querySelector('form')
   form.elements.editor.value = existing.editor || 'even'
   function syncEditor() {
     const selected = form.elements.editor.value
     const ai = selected !== 'even'
     form.querySelector('.short-ai').hidden = !ai
+    form.querySelector('#localAspect').hidden = ai
     form.querySelector('button').textContent = ai ? 'Mở ' + shortEditors[selected] : 'Tạo danh sách đoạn cắt'
     if (!ai) form.querySelector('button').textContent = 'Tạo Shorts ngay'
     $('#shortGuidance').textContent = ai ? 'Clipflow sẽ mở trang chat và sao chép yêu cầu. Sau khi gửi, dán phản hồi vào Clipflow để duyệt.' : 'Lấy một đoạn từ đầu mỗi phần chia đều của video.'
@@ -291,7 +300,7 @@ function shortSetup(id, existing = {}) {
   form.elements.editor.addEventListener('change', syncEditor)
   syncEditor()
   formAction(async fields => {
-    const options = { count:Number(fields.get('count')), seconds:Number(fields.get('seconds')), editor:fields.get('editor'), context:fields.get('context'), instruction:fields.get('instruction') }
+    const options = { count:Number(fields.get('count')), seconds:Number(fields.get('seconds')), editor:fields.get('editor'), aspect:fields.get('aspect'), context:fields.get('context'), instruction:fields.get('instruction') }
     if (options.editor !== 'even') {
       const previous = shortSessions.get(id)
       if (previous && previous.stage !== 'done' && previous.options.editor !== options.editor &&
@@ -320,8 +329,8 @@ function shortSetup(id, existing = {}) {
     try {
       const route = '/api/videos/' + id + '/shorts/'
       const plan = await post(route + 'plan', options)
-      progress('Đang xuất clip 9:16')
-      const result = await post(route + 'export', { segments:plan.segments, vertical:true })
+      progress('Đang xuất clip · ' + videoFormats[options.aspect].label)
+      const result = await post(route + 'export', { segments:plan.segments, aspect:options.aspect })
       await refresh()
       if (current === 'library') { filter = 'all'; query = ''; render() }
       progress('Đã xuất ' + result.clips.length + ' clip theo thời lượng')
@@ -373,7 +382,7 @@ function importShorts(id,session) {
 }
 function reviewShorts(id, options, segments) {
   const rows = segments.map((segment,index) => '<fieldset class="short-segment"><legend>Clip ' + (index+1) + '</legend><label>Tên clip<input name="title" required maxlength="140" value="' + escape(segment.title) + '"></label><div class="split"><label>Bắt đầu (giây)<input name="start" type="number" min="0" step="0.01" required value="' + segment.start + '"></label><label>Kết thúc (giây)<input name="end" type="number" min="1" step="0.01" required value="' + segment.end + '"></label></div><button type="button" class="short-play">Xem đoạn</button></fieldset>').join('')
-  modal('Duyệt ' + segments.length + ' đoạn cắt', '<video controls playsinline preload="metadata" src="/media/' + id + '"></video><form><label>Tỷ lệ video<select name="aspect"><option value="vertical">Dọc 9:16 · Cắt giữa khung hình</option><option value="original">Giữ tỷ lệ gốc</option></select></label>' + rows + '<div class="actions"><button type="button" id="shortBack">Quay lại</button><button class="primary">Xuất ' + segments.length + ' clip</button></div></form>')
+  modal('Duyệt ' + segments.length + ' đoạn cắt', '<video controls playsinline preload="metadata" src="/media/' + id + '"></video><form><label>Tỷ lệ video<select name="aspect">' + aspectOptions(options.aspect) + '</select></label>' + rows + '<div class="actions"><button type="button" id="shortBack">Quay lại</button><button class="primary">Xuất ' + segments.length + ' clip</button></div></form>')
   const player = dialog.querySelector('video')
   const form = dialog.querySelector('form')
   let stopAt
@@ -405,7 +414,7 @@ function reviewShorts(id, options, segments) {
     if (session) updateShortSession(id,{ ...session,segments:clips })
     let result
     try {
-      result = await post('/api/videos/' + id + '/shorts/export', { segments:clips, vertical:fields.get('aspect') === 'vertical' })
+      result = await post('/api/videos/' + id + '/shorts/export', { segments:clips, aspect:fields.get('aspect') })
     } finally { renderingShorts.delete(id); if (current === 'library') drawCards() }
     if (session) updateShortSession(id,{ stage:'done',options:{editor:options.editor} })
     if (form.isConnected && dialog.open) dialog.close()

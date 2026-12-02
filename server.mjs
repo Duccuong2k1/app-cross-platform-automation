@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import { defaultAspect,resolveAspect } from './video-formats.js'
 import { defaultPreset,resolveStyle } from './edit-styles.js'
 import { chooseHighlights } from './codex-shorts.mjs'
 import { analyzeSource } from './highlight-analysis.mjs'
@@ -158,7 +159,7 @@ async function serveMedia(req, res, video) {
   await pipeline(createReadStream(file, { start, end }), res)
 }
 
-const staticFiles = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/edit-styles.js': ['edit-styles.js', 'text/javascript'], '/postcard-captions.js': ['postcard-captions.js', 'text/javascript'] }
+const staticFiles = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/edit-styles.js': ['edit-styles.js', 'text/javascript'], '/postcard-captions.js': ['postcard-captions.js', 'text/javascript'], '/video-formats.js': ['video-formats.js', 'text/javascript'] }
 const origins = [
   'http://127.0.0.1:' + port, 'http://localhost:' + port,
   ...Object.values(social.view()).filter(item => item.configured).map(item => new URL(item.redirect).origin)
@@ -237,6 +238,7 @@ const server = http.createServer(async (req, res) => {
           !Number.isInteger(input.seconds) || input.seconds < 1 || input.seconds > 180) {
         throw fail(400, 'Chọn 1–12 clip và thời lượng từ 1 đến 180 giây.')
       }
+      const aspect = resolveAspect(input.aspect,input.vertical,defaultAspect)
       const preset = input.preset ?? defaultPreset
       const skill = input.skill ?? ''
       let style
@@ -257,7 +259,7 @@ const server = http.createServer(async (req, res) => {
           run.stage = 'exporting'
           await save()
           const mediaUrl = 'http://127.0.0.1:' + port + '/media/' + video.id
-          const clips = await renderHighlights(segments,file,mediaUrl,data,input.vertical !== false,preset,style)
+          const clips = await renderHighlights(segments,file,mediaUrl,data,aspect,preset,style)
           state.videos.unshift(...clips)
           run.stage = 'done'
           run.count = clips.length
@@ -286,7 +288,8 @@ const server = http.createServer(async (req, res) => {
         const duration = await durationOf(file)
         if (shorts[2] === 'plan') return send(res, { segments:await planShorts(input,video,duration) })
         const segments = checkSegments(input.segments,duration)
-        const clips = await exportShorts(segments,file,data,input.vertical === true)
+        const aspect = resolveAspect(input.aspect,input.vertical,'original')
+        const clips = await exportShorts(segments,file,data,aspect)
         state.videos.unshift(...clips)
         try { await save() } catch (error) {
           state.videos = state.videos.filter(item => !clips.includes(item))

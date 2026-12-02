@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { videoFormats } from './video-formats.js'
 import { displayCaptions } from './edit-styles.js'
 import { randomUUID } from 'node:crypto'
 import { access, stat, unlink } from 'node:fs/promises'
@@ -34,13 +35,14 @@ async function findChrome() {
   return access(chrome).then(()=>chrome,()=>undefined)
 }
 
-export async function renderHighlights(plan,file,source,data,vertical,preset,style) {
+export async function renderHighlights(plan,file,source,data,aspect,preset,style) {
   const clips = []
   try {
     const { selectComposition,renderMedia } = await import('@remotion/renderer')
     const serveUrl = await renderBundle()
     const browserExecutable = await findChrome()
-    const size = vertical ? {width:720,height:1280} : await originalSize(file)
+    const {width,height} = videoFormats[aspect]
+    const size = width ? {width,height} : await originalSize(file)
     for (const segment of plan) {
       const id = randomUUID()
       const asset = id+'.mp4'

@@ -1,3 +1,4 @@
+import { videoFormats } from './video-formats.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -89,16 +90,17 @@ export async function planShorts(input, video, duration) {
   }
 }
 
-export async function exportShorts(segments, source, data, vertical) {
+export async function exportShorts(segments, source, data, aspect) {
   const outputs = []
+  const {width,height} = videoFormats[aspect]
   try {
     for (const { start, end, title } of segments) {
       const id = randomUUID()
       const asset = id + '.mp4'
       const output = path.join(data,asset)
       outputs.push({ id, asset, title, type:'video/mp4', created:Date.now(), duration:end-start })
-      const filter = vertical
-        ? 'scale=720:1280:force_original_aspect_ratio=increase:force_divisible_by=2,crop=720:1280,setsar=1'
+      const filter = width
+        ? 'scale='+width+':'+height+':force_original_aspect_ratio=increase:force_divisible_by=2,crop='+width+':'+height+',setsar=1'
         : 'pad=ceil(iw/2)*2:ceil(ih/2)*2'
       await execute(process.env.FFMPEG_PATH || 'ffmpeg', [
         '-nostdin','-hide_banner','-loglevel','error','-ss',String(start),'-i',source,'-t',String(end-start),
