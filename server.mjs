@@ -1,0 +1,404 @@
+﻿import http from 'node:http'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { mkdir, readFile, writeFile, rename, stat, unlink } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { pipeline } from 'node:stream/promises'
+import { Transform } from 'node:stream'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import { defaultPreset,resolveStyle } from './edit-styles.js'
+import { chooseHighlights } from './codex-shorts.mjs'
+import { analyzeSource } from './highlight-analysis.mjs'
+import { renderHighlights } from './highlight-render.mjs'
+import { createSocial } from './social.mjs'
+import { availableEditors, durationOf, planShorts, checkSegments, exportShorts } from './shorts.mjs'
+
+const root = path.dirname(fileURLToPath(import.meta.url))
+const data = path.resolve(process.env.CLIPFLOW_DATA || path.join(root, '.data'))
+await mkdir(data, { recursive: true })
+const database = path.join(data, 'studio.json')
+const state = await readFile(database, 'utf8').then(JSON.parse, error => {
+  if (error.code !== 'ENOENT') throw error
+  return { videos: [], jobs: [] }
+})
+state.codexRuns ??= {}
+for (const run of Object.values(state.codexRuns)) {
+  if (['analyzing','planning','exporting'].includes(run.stage)) {
+    run.stage = 'failed'
+    run.message = 'Studio đã khởi động lại. Hãy thử tạo Shorts lại.'
+  }
+}
+let writes = Promise.resolve()
+function save() {
+  const snapshot = JSON.stringify(state)
+  const next = writes.then(async () => {
+    await writeFile(database + '.tmp', snapshot)
+    await rename(database + '.tmp', database)
+  })
+  writes = next.catch(console.error)
+  return next
+}
+
+const keys = ['yt', 'fb', 'tt', 'ig']
+const connectors = Object.fromEntries(keys.flatMap(key => {
+  const url = process.env['CLIPFLOW_' + key.toUpperCase() + '_WEBHOOK']
+  if (!url) return []
+  if (new URL(url).protocol !== 'https:') throw new Error('Publishing webhooks must use HTTPS')
+  return [[key, { url, token: process.env['CLIPFLOW_' + key.toUpperCase() + '_TOKEN'] }]]
+}))
+const port = Number(process.env.PORT || 4173)
+const social = await createSocial(data, port)
+function canPublish(key) {
+  return Boolean((key === 'yt' && social.youtubeTarget()) || Object.hasOwn(connectors, key))
+}
+const maxUpload = 500 * 1024 * 1024
+const mediaTypes = { 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/x-m4v': 'm4v' }
+const fail = (status, message) => Object.assign(new Error(message), { status })
+const send = (res, value, status = 200) => {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+  res.end(JSON.stringify(value))
+}
+function limit(max) {
+  let size = 0
+  return new Transform({ transform(chunk, _, done) {
+    size += chunk.length
+    done(size > max ? fail(413, 'Tệp vượt quá dung lượng cho phép.') : null, chunk)
+  } })
+}
+async function body(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length
+    if (size > 32 * 1024) throw fail(413, 'Dữ liệu vượt quá dung lượng cho phép.')
+    chunks.push(chunk)
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString()) }
+  catch { throw fail(400, 'Dữ liệu không hợp lệ.') }
+}
+function titleOf(value) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 140) throw fail(400, 'Tên video cần từ 1 đến 140 ký tự.')
+  return value.trim()
+}
+
+let running = false
+async function runQueue() {
+  if (running) return
+  running = true
+  try {
+    for (const job of state.jobs.filter(item => item.status === 'scheduled' && item.when <= Date.now())) {
+      if (job.status !== 'scheduled') continue
+      job.status = 'sending'
+      await save()
+      try {
+        if (job.accountId) {
+          const result = await social.publishYouTube(job)
+          job.status = 'published'
+          job.postId = result.id
+          job.visibility = result.privacy
+          delete job.error
+          await save()
+          continue
+        }
+        const connector = connectors[job.channel]
+        if (!connector) throw new Error('Chưa cấu hình webhook.')
+        const video = await stat(path.join(data, job.asset))
+        const headers = {
+          'Content-Type': job.type,
+          'Content-Length': String(video.size),
+          'Idempotency-Key': job.id,
+          'X-Clipflow-Metadata': Buffer.from(JSON.stringify({ title: job.title, caption: job.caption, channel: job.channel })).toString('base64url')
+        }
+        if (connector.token) headers.Authorization = 'Bearer ' + connector.token
+        const response = await fetch(connector.url, {
+          method: 'POST', headers, body: createReadStream(path.join(data, job.asset)),
+          duplex: 'half', redirect: 'error', signal: AbortSignal.timeout(120000)
+        })
+        if (!response.ok) throw new Error('Webhook trả về HTTP ' + response.status)
+        const result = await response.json()
+        if (result.status !== 'published' || typeof result.postId !== 'string' || !result.postId.trim()) {
+          throw new Error('Webhook chưa xác nhận bài đăng. Kiểm tra bên đăng trước khi thử lại.')
+        }
+        job.status = 'published'
+        job.postId = result.postId.slice(0, 300)
+        delete job.error
+      } catch (error) {
+        job.status = 'failed'
+        job.error = error.message
+      }
+      await save()
+    }
+  } finally { running = false }
+}
+for (const job of state.jobs.filter(item => item.status === 'sending')) {
+  job.status = 'failed'
+  job.error = 'Server đã khởi động lại. Kiểm tra bài đăng trước khi thử lại.'
+}
+await save()
+setInterval(() => runQueue().catch(console.error), 3000).unref()
+
+async function serveMedia(req, res, video) {
+  const file = path.join(data, video.asset)
+  const { size } = await stat(file)
+  const headers = { 'Content-Type': video.type, 'Accept-Ranges': 'bytes' }
+  if (!req.headers.range) {
+    res.writeHead(200, { ...headers, 'Content-Length': size })
+    return pipeline(createReadStream(file), res)
+  }
+  const match = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range)
+  const start = match?.[1] ? Number(match[1]) : Math.max(0, size - Number(match?.[2]))
+  const end = match?.[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1
+  if (!match || start > end || !Number.isSafeInteger(start)) {
+    res.writeHead(416, { 'Content-Range': 'bytes */' + size })
+    return res.end()
+  }
+  res.writeHead(206, { ...headers, 'Content-Range': 'bytes ' + start + '-' + end + '/' + size, 'Content-Length': end - start + 1 })
+  await pipeline(createReadStream(file, { start, end }), res)
+}
+
+const staticFiles = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/edit-styles.js': ['edit-styles.js', 'text/javascript'], '/postcard-captions.js': ['postcard-captions.js', 'text/javascript'] }
+const origins = [
+  'http://127.0.0.1:' + port, 'http://localhost:' + port,
+  ...Object.values(social.view()).filter(item => item.configured).map(item => new URL(item.redirect).origin)
+]
+const deleting = new Set()
+const editing = new Set()
+const allowedHosts = origins.map(origin => new URL(origin).host)
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://localhost')
+    const route = url.pathname
+    if (!allowedHosts.includes(req.headers.host)) throw fail(403, 'Địa chỉ Studio không hợp lệ.')
+    if (req.method !== 'GET' && req.headers.origin && !origins.includes(req.headers.origin)) {
+      throw fail(403, 'Nguồn yêu cầu không hợp lệ.')
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    if (req.method === 'GET' && staticFiles[route]) {
+      const [name, type] = staticFiles[route]
+      const content = await readFile(path.join(root, name))
+      res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' })
+      return res.end(content)
+    }
+    if (req.method === 'GET' && route === '/api/state') {
+      return send(res, { ...state, channels: keys.filter(canPublish), social: social.view(), editors: availableEditors })
+    }
+    const oauth = /^\/oauth\/(yt|fb|tt|ig)\/(start|callback|disconnect)$/.exec(route)
+    if (oauth) {
+      const [, key, action] = oauth
+      if (req.method === 'POST' && action === 'start') {
+        const authorize = social.start(key, res, req.headers.origin)
+        if (!authorize) throw fail(400, 'Hãy cấu hình ứng dụng và mở Studio từ đúng địa chỉ đăng ký.')
+        return send(res, { authorize })
+      }
+      if (req.method === 'GET' && action === 'callback') {
+        const result = await social.callback(key, req, res, url.searchParams)
+        res.writeHead(303, { Location:'/?connection=' + result + '#channels', 'Cache-Control':'no-store', 'Referrer-Policy':'no-referrer' })
+        return res.end()
+      }
+      if (req.method === 'POST' && action === 'disconnect') {
+        if (!origins.includes(req.headers.origin)) throw fail(403, 'Nguồn yêu cầu không hợp lệ.')
+        await social.disconnect(key)
+        return send(res, { ok:true })
+      }
+    }
+    if (req.method === 'POST' && route === '/api/videos') {
+      const type = req.headers['content-type']
+      if (!Object.hasOwn(mediaTypes, type)) throw fail(415, 'Hỗ trợ MP4, MOV, M4V và WebM.')
+      const title = titleOf(url.searchParams.get('title'))
+      const id = randomUUID()
+      const asset = id + '.' + mediaTypes[type]
+      const file = path.join(data, asset)
+      const digest = createHash('sha256')
+      try {
+        await pipeline(req, limit(maxUpload), new Transform({ transform(chunk, _, done) {
+          digest.update(chunk)
+          done(null, chunk)
+        } }), createWriteStream(file, { flags: 'wx' }))
+        if (!(await stat(file)).size) throw fail(400, 'Video trống.')
+      } catch (error) {
+        await unlink(file).catch(() => {})
+        throw error
+      }
+      const video = { id, title, type, asset, hash: digest.digest('hex'), created: Date.now() }
+      state.videos.unshift(video)
+      await save()
+      return send(res, video, 201)
+    }
+    const codexShorts = /^\/api\/videos\/([a-f0-9-]+)\/shorts\/codex$/.exec(route)
+    if (req.method === 'POST' && codexShorts) {
+      const input = await body(req)
+      const video = state.videos.find(item => item.id === codexShorts[1])
+      if (!video || deleting.has(video.id)) throw fail(404, 'Không tìm thấy video.')
+      if (editing.has(video.id)) throw fail(409, 'Video đang được xử lý.')
+      if (input.shareSubtitles !== true) throw fail(400, 'Hãy xác nhận gửi thông tin biên tập tới Codex.')
+      if (!Number.isInteger(input.count) || input.count < 1 || input.count > 12 ||
+          !Number.isInteger(input.seconds) || input.seconds < 1 || input.seconds > 180) {
+        throw fail(400, 'Chọn 1–12 clip và thời lượng từ 1 đến 180 giây.')
+      }
+      const preset = input.preset ?? defaultPreset
+      const skill = input.skill ?? ''
+      let style
+      if (typeof skill !== 'string' || Buffer.byteLength(skill,'utf8') > 20000) throw fail(400, 'SKILL.md tối đa 20 KB.')
+      try { style = resolveStyle(preset,input.styleOverrides) } catch (error) { throw fail(400,error.message) }
+      editing.add(video.id)
+      const run = { stage:'analyzing',preset }
+      state.codexRuns[video.id] = run
+      void (async () => {
+        try {
+          await save()
+          const file = path.join(data,video.asset)
+          const duration = await durationOf(file)
+          const analysis = await analyzeSource(file,data,duration)
+          run.stage = 'planning'
+          await save()
+          const segments = await chooseHighlights({ ...input,preset,skill },video,duration,analysis)
+          run.stage = 'exporting'
+          await save()
+          const mediaUrl = 'http://127.0.0.1:' + port + '/media/' + video.id
+          const clips = await renderHighlights(segments,file,mediaUrl,data,input.vertical !== false,preset,style)
+          state.videos.unshift(...clips)
+          run.stage = 'done'
+          run.count = clips.length
+          try { await save() } catch (error) {
+            state.videos = state.videos.filter(item => !clips.includes(item))
+            await Promise.allSettled(clips.map(clip => unlink(path.join(data,clip.asset))))
+            throw error
+          }
+        } catch (error) {
+          run.stage = 'failed'
+          run.message = error.message
+          await save().catch(console.error)
+        } finally { editing.delete(video.id) }
+      })()
+      return send(res,run,202)
+    }
+    const shorts = /^\/api\/videos\/([a-f0-9-]+)\/shorts\/(plan|export)$/.exec(route)
+    if (req.method === 'POST' && shorts) {
+      const input = await body(req)
+      const video = state.videos.find(item => item.id === shorts[1])
+      if (!video || deleting.has(video.id)) throw fail(404, 'Không tìm thấy video.')
+      if (editing.has(video.id)) throw fail(409, 'Video đang được cắt.')
+      const file = path.join(data, video.asset)
+      editing.add(video.id)
+      try {
+        const duration = await durationOf(file)
+        if (shorts[2] === 'plan') return send(res, { segments:await planShorts(input,video,duration) })
+        const segments = checkSegments(input.segments,duration)
+        const clips = await exportShorts(segments,file,data,input.vertical === true)
+        state.videos.unshift(...clips)
+        try { await save() } catch (error) {
+          state.videos = state.videos.filter(item => !clips.includes(item))
+          await Promise.allSettled(clips.map(clip => unlink(path.join(data,clip.asset))))
+          throw error
+        }
+        return send(res, { clips }, 201)
+      } finally { editing.delete(video.id) }
+    }
+    const deletion = /^\/api\/videos\/([a-f0-9-]+)$/.exec(route)
+    if (deletion && req.method === 'DELETE') {
+      const video = state.videos.find(item => item.id === deletion[1])
+      if (!video) throw fail(404, 'Không tìm thấy video.')
+      const active = state.jobs.some(job => job.videoId === video.id && ['scheduled', 'sending'].includes(job.status))
+      if (active) throw fail(409, 'Video còn lịch đăng hoặc đang được gửi. Hãy hủy lịch hoặc chờ gửi xong rồi xóa.')
+      if (editing.has(video.id)) throw fail(409, 'Hãy chờ cắt clip xong rồi xóa video.')
+      if (deleting.has(video.id)) throw fail(409, 'Video đang được xóa.')
+      deleting.add(video.id)
+      try {
+        await unlink(path.join(data, video.asset)).catch(error => { if (error.code !== 'ENOENT') throw error })
+        state.videos.splice(state.videos.indexOf(video), 1)
+        delete state.codexRuns[video.id]
+        await save()
+      } finally { deleting.delete(video.id) }
+      return send(res, { ok:true })
+    }
+    const media = /^\/media\/([a-f0-9-]+)$/.exec(route)
+    const edit = /^\/api\/videos\/([a-f0-9-]+)\/(edit|trim)$/.exec(route)
+    if (media || edit) {
+      const video = state.videos.find(item => item.id === (media || edit)[1])
+      if (!video || deleting.has(video.id)) throw fail(404, 'Không tìm thấy video.')
+      if (media && req.method === 'GET') return await serveMedia(req, res, video)
+      if (edit && req.method === 'POST') {
+        const input = await body(req)
+        const title = titleOf(input.title)
+        if (deleting.has(video.id) || !state.videos.includes(video)) throw fail(404, 'Không tìm thấy video.')
+        if (edit[2] === 'edit') {
+          video.title = title
+          await save()
+          return send(res, video)
+        }
+        const { start, end } = input
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > 86400) throw fail(400, 'Khoảng cắt không hợp lệ.')
+        const id = randomUUID()
+        const asset = id + '.mp4'
+        const output = path.join(data, asset)
+        if (editing.has(video.id)) throw fail(409, 'Video đang được cắt.')
+        editing.add(video.id)
+        try {
+          await promisify(execFile)(process.env.FFMPEG_PATH || 'ffmpeg', [
+            '-nostdin', '-hide_banner', '-loglevel', 'error', '-ss', String(start), '-i', path.join(data, video.asset),
+            '-t', String(end - start), '-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'libx264',
+            '-pix_fmt', 'yuv420p', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-c:a', 'aac', '-movflags', '+faststart', output
+          ], { timeout: 180000 })
+          if (!(await stat(output)).size) throw new Error('Empty output')
+        } catch (error) {
+          await unlink(output).catch(() => {})
+          console.error(error.message)
+          throw fail(422, 'Không thể cắt clip. Kiểm tra tệp nguồn và FFmpeg trên máy chạy server.')
+        } finally { editing.delete(video.id) }
+        const clip = { id, asset, title, type: 'video/mp4', created: Date.now(), duration: end - start }
+        state.videos.unshift(clip)
+        await save()
+        return send(res, clip, 201)
+      }
+    }
+    if (req.method === 'POST' && route === '/api/jobs') {
+      const input = await body(req)
+      const video = state.videos.find(item => item.id === input.videoId)
+      if (!video || deleting.has(video.id)) throw fail(404, 'Hãy tải video lên trước khi đăng.')
+      const caption = typeof input.caption === 'string' ? input.caption.trim() : ''
+      if (caption.length > 2200) throw fail(400, 'Mô tả vượt quá 2.200 ký tự.')
+      const when = input.when === null ? Date.now() : Date.parse(input.when)
+      if (!Number.isFinite(when) || when < Date.now() - 1000) throw fail(400, 'Chọn thời điểm trong tương lai.')
+      const channels = Array.isArray(input.channels) ? [...new Set(input.channels)] : []
+      if (!channels.length || channels.some(channel => !canPublish(channel))) throw fail(400, 'Chọn ít nhất một kênh đã sẵn sàng đăng.')
+      if (channels.some(channel => state.jobs.some(job => job.videoId === video.id && job.channel === channel && ['scheduled', 'sending'].includes(job.status)))) {
+        throw fail(409, 'Video đã có lịch đang chạy trên ít nhất một kênh đã chọn.')
+      }
+      const jobs = channels.map(channel => ({
+        id: randomUUID(), videoId: video.id, asset: video.asset, type: video.type, title: video.title, caption, channel, when, status: 'scheduled',
+        accountId: channel === 'yt' ? social.youtubeTarget() || undefined : undefined
+      }))
+      state.jobs.push(...jobs)
+      await save()
+      return send(res, jobs, 201)
+    }
+    const change = /^\/api\/jobs\/([a-f0-9-]+)\/(cancel|retry)$/.exec(route)
+    if (req.method === 'POST' && change) {
+      const job = state.jobs.find(item => item.id === change[1])
+      const cancel = change[2] === 'cancel'
+      if (!job || job.status !== (cancel ? 'scheduled' : 'failed')) throw fail(409, 'Tác vụ đã thay đổi trạng thái.')
+      if (!cancel && (deleting.has(job.videoId) || !state.videos.some(video => video.id === job.videoId))) {
+        throw fail(404, 'Video gốc đã bị xóa.')
+      }
+      if (!cancel && (job.accountId ? social.youtubeTarget() !== job.accountId : !Object.hasOwn(connectors, job.channel))) {
+        throw fail(400, 'Kênh đã thay đổi hoặc chưa sẵn sàng đăng.')
+      }
+      if (!cancel && state.jobs.some(item => item.videoId === job.videoId && item.channel === job.channel && ['scheduled', 'sending'].includes(item.status))) {
+        throw fail(409, 'Kênh này đã có một lịch đang chạy cho video.')
+      }
+      job.status = cancel ? 'canceled' : 'scheduled'
+      if (!cancel) job.when = Date.now()
+      delete job.error
+      await save()
+      return send(res, job)
+    }
+    throw fail(404, 'Không tìm thấy nội dung.')
+  } catch (error) {
+    if (res.headersSent || res.destroyed) return res.destroy()
+    if (!error.status) console.error(error)
+    send(res, { error: error.status ? error.message : 'Có lỗi khi xử lý yêu cầu.' }, error.status || 500)
+  }
+})
+server.listen(port, '127.0.0.1', () => console.log('Clipflow Studio: http://127.0.0.1:' + server.address().port))

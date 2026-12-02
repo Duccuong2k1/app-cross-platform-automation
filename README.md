@@ -1,0 +1,89 @@
+﻿# Clipflow Studio
+
+Ứng dụng tiếng Việt để quản lý video ngắn, cắt clip, tạo ảnh bìa và theo dõi lịch đăng theo GMT+7.
+
+## Chạy trên máy cá nhân
+
+Cần Node.js 20 trở lên. Chạy `node server.mjs` rồi mở [Studio](http://127.0.0.1:4173). Cài FFmpeg và thêm vào PATH hoặc đặt biến `FFMPEG_PATH` để cắt video.
+
+Video và lịch lưu trong thư mục `.data`. Có thể đổi vị trí bằng `CLIPFLOW_DATA`. Hãy giữ tiến trình server chạy để gửi đúng giờ. Tác vụ đến hạn trong lúc server tắt sẽ được xử lý khi server chạy lại. Studio chạy trên loopback cho một người dùng. Cần bổ sung đăng nhập và kiểm soát truy cập trước khi đưa ra Internet.
+
+## Kết nối dịch vụ đăng
+
+| Kênh | Biến môi trường chứa URL HTTPS |
+| --- | --- |
+| YouTube Shorts | `CLIPFLOW_YT_WEBHOOK` |
+| Facebook Reels | `CLIPFLOW_FB_WEBHOOK` |
+| TikTok | `CLIPFLOW_TT_WEBHOOK` |
+| Instagram Reels | `CLIPFLOW_IG_WEBHOOK` |
+
+Có thể đặt thêm token tương ứng như `CLIPFLOW_YT_TOKEN`. Khởi động lại Studio sau khi cấu hình. Mỗi webhook cần được triển khai ở dịch vụ có quyền đăng trên nền tảng tương ứng. Người dùng chọn kênh, nhập mô tả và nhấn **Đăng ngay** hoặc **Lên lịch** để tạo tác vụ.
+
+Studio gửi POST chứa nội dung nhị phân của video. Header `Content-Type` là MIME của video, `Authorization` chứa Bearer token nếu được cấu hình, và `X-Clipflow-Metadata` chứa JSON UTF-8 mã hóa base64url với các trường `title`, `caption`, `channel`. Dùng header `Idempotency-Key` để chống đăng trùng và trả lại cùng kết quả nếu nhận lại cùng mã tác vụ.
+
+Trả về HTTP 2xx với JSON dạng `{"status":"published","postId":"mã-bài-đăng"}` sau khi xác nhận xuất bản. Studio đánh dấu cần xử lý nếu webhook báo lỗi, hết thời gian chờ hoặc chưa xác nhận xuất bản. Kiểm tra tình trạng trên dịch vụ đăng trước khi thử lại. Studio giữ nguyên mã chống trùng khi thử lại.
+
+## Liên kết tài khoản bằng nút Kết nối
+
+Đăng ký ứng dụng OAuth một lần cho mỗi nền tảng. Sau đó mở **Kênh kết nối**, nhấn **Kết nối**, đăng nhập trên trang của nền tảng và chấp thuận. Studio sẽ hiển thị tên tài khoản sau khi quay lại.
+
+| Kênh | Biến môi trường | Đường dẫn chuyển hướng |
+| --- | --- | --- |
+| YouTube | `CLIPFLOW_YT_CLIENT_ID`, `CLIPFLOW_YT_CLIENT_SECRET` | `http://127.0.0.1:4173/oauth/yt/callback` mặc định |
+| Facebook | `CLIPFLOW_FB_CLIENT_ID`, `CLIPFLOW_FB_CLIENT_SECRET`, `CLIPFLOW_FB_REDIRECT_URI` | `/oauth/fb/callback` trên địa chỉ HTTPS của Studio |
+| TikTok | `CLIPFLOW_TT_CLIENT_ID` (Client Key), `CLIPFLOW_TT_CLIENT_SECRET`, `CLIPFLOW_TT_REDIRECT_URI` | `/oauth/tt/callback` trên địa chỉ HTTPS của Studio |
+| Instagram | `CLIPFLOW_IG_CLIENT_ID` (Instagram App ID), `CLIPFLOW_IG_CLIENT_SECRET`, `CLIPFLOW_IG_REDIRECT_URI` | `/oauth/ig/callback` trên địa chỉ HTTPS của Studio |
+
+Các biến `REDIRECT_URI` chứa URL đầy đủ. URL phải trùng với địa chỉ đăng ký trên trang cấu hình của nền tảng. Mở Studio từ cùng origin với URL chuyển hướng. Nếu dùng HTTPS, reverse proxy phải chuyển nguyên header Host và chỉ nên cho người được cấp quyền vào Studio.
+
+### Bắt đầu với YouTube trên máy cá nhân
+
+Trong Google Cloud, bật YouTube Data API v3, cấu hình màn hình đồng ý, thêm tài khoản kiểm thử nếu ứng dụng đang ở chế độ thử nghiệm và tạo OAuth client loại **Web application**. Đăng ký chính xác redirect URI trong bảng. Đặt biến môi trường và chạy lại server trong cùng cửa sổ PowerShell.
+
+```powershell
+$env:CLIPFLOW_YT_CLIENT_ID = 'client-id-cua-ban'
+$env:CLIPFLOW_YT_CLIENT_SECRET = 'client-secret-cua-ban'
+node server.mjs
+```
+
+Sau khi cấp quyền đọc kênh và tải video lên, chọn YouTube Shorts khi đăng hoặc hẹn giờ. YouTube quyết định video nào đủ điều kiện hiển thị dưới dạng Shorts. Studio lưu refresh token trong `.data/social.json` để tải lên khi đến giờ. Hãy giữ riêng tệp này và thư mục dữ liệu. Khi ngắt kết nối, Studio xóa token cục bộ. Bạn có thể thu hồi quyền trên trang cài đặt bảo mật của Google.
+
+Facebook Login liên kết hồ sơ Facebook. TikTok Login Kit liên kết hồ sơ TikTok. Instagram API with Instagram Login dùng tài khoản chuyên nghiệp. Đăng bài lên ba nền tảng này tiếp tục dùng dịch vụ webhook đã được cấp quyền đăng. Tài khoản đích của webhook được quản lý trên dịch vụ đó.
+
+## Tạo Shorts từ video dài
+
+Trong thư viện, mở **Chỉnh sửa → Tạo Shorts**, chọn từ 1 đến 12 clip và thời lượng mục tiêu (tối đa 180 giây mỗi clip). Có thể sửa mốc bắt đầu, kết thúc và tên từng clip trước khi xuất, rồi chọn khung dọc 9:16 cắt giữa hoặc giữ tỷ lệ gốc. Bộ clip được lưu vào thư viện. Tính năng cần cả FFmpeg và FFprobe trên PATH hoặc qua hai biến FFMPEG_PATH và FFPROBE_PATH.
+
+Chế độ chia theo thời lượng chạy cục bộ. Để dùng tài khoản ChatGPT hoặc Claude, chọn trợ lý trên thẻ video, nhập ghi chú có mốc thời gian nếu có, rồi nhấn **Mở ChatGPT** hoặc **Mở Claude**. Clipflow mở trang chat và chuẩn bị yêu cầu để bạn dán và gửi. Luồng này dùng tài khoản web của bạn và không cần API key.
+
+Quay lại Clipflow và dán JSON mà trợ lý trả về. Thẻ video hiển thị trợ lý đã chọn cùng trạng thái **Chờ phản hồi**, **Chờ duyệt**, **Đang xuất clip** hoặc **Đã xuất clip**. Trạng thái này phản ánh các bước trong Clipflow. Trình duyệt giữ phiên chờ hoặc duyệt để bạn có thể tiếp tục sau khi tải lại trang. FFmpeg cắt và xuất tệp trên máy chạy Studio.
+
+### Dựng highlight qua Codex và Remotion
+
+Chạy npm install để cài Remotion và các phụ thuộc. Cài Codex CLI và đăng nhập một lần bằng codex login với cùng người dùng Windows đang chạy Studio. Kiểm tra bằng codex login status. Remotion dùng Chrome trên máy hoặc trình duyệt headless tương thích. CLIPFLOW_CHROME_PATH có thể trỏ đến Chrome.
+
+Trong thư viện bấm **Tạo qua Codex**, chọn số clip rồi bấm **Đồng ý và tạo Shorts**. Studio đọc phụ đề có sẵn hoặc dùng bộ lọc Whisper của FFmpeg để chuyển lời nói thành phụ đề tại máy. Mô hình Whisper đa ngôn ngữ ggml-tiny.bin được tìm trong thư mục dữ liệu, hoặc đặt đường dẫn tệp qua CLIPFLOW_WHISPER_MODEL. Khi có mô hình và bộ lọc Whisper, Studio có thể xử lý lời nói ngay cả với video chưa có phụ đề.
+
+Studio gửi mốc chuyển cảnh, đỉnh âm lượng, trích đoạn phụ đề và các khung thời gian gợi ý qua phiên Codex đã đăng nhập. Remotion tự dựng chữ mở đầu, phụ đề, zoom hoặc flash nhẹ và reaction vào MP4 cục bộ. Nếu không đọc được lời nói, Studio dùng các tín hiệu âm thanh và chuyển cảnh, đồng thời bỏ reaction dựa trên lời thoại. Phụ đề và phân tích tín hiệu được xử lý cho tối đa một giờ đầu của video.
+
+Thẻ video hiển thị các bước phân tích, chọn highlight, dựng MP4 và hoàn tất. Giữ Studio chạy đến khi tác vụ hoàn tất. Các clip xuất hiện trong thư viện và có thể phát trực tiếp.
+
+### Phong cách và tệp biên tập
+
+Chọn **Review sản phẩm**, **Postcard** hoặc **Kêu gọi mua hàng** trong **Tạo qua Codex**. Xem thử câu mở đầu và phụ đề trên khung video. Trong **Nhập skill và kiểu chữ riêng**, bạn có thể chọn SKILL.md hoặc một tệp Markdown tối đa 20 KB. Clipflow gửi nội dung như ghi chú biên tập cho Codex. Tệp có thể mô tả cách chọn highlight, giọng chữ và khi nào nên dùng reaction. Clipflow không chạy script hoặc cài công cụ từ tệp.
+
+Tệp style.json (tối đa 4 KB) thay đổi các thuộc tính hiển thị của phong cách. Ví dụ:
+
+    {
+      "accent": "#FFE78A",
+      "text": "#FFFFFF",
+      "background": "#151922",
+      "font": "sans",
+      "captionSize": 40,
+      "captionPosition": 18,
+      "captionMode": "keyword",
+      "effects": "soft",
+      "reactions": false
+    }
+
+Chỉ cần khai báo các trường muốn đổi. Màu dùng mã hex sáu chữ số. font nhận sans hoặc serif. captionSize từ 30 đến 48 và được tính theo khung rộng 720 px. captionPosition từ 10 đến 26, tính theo phần trăm từ đáy. captionMode nhận plain hoặc keyword. effects nhận none, soft hoặc lively.
