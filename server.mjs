@@ -71,12 +71,12 @@ function limit(max) {
     done(size > max ? fail(413, 'Tệp vượt quá dung lượng cho phép.') : null, chunk)
   } })
 }
-async function body(req) {
+async function body(req, max = 32 * 1024) {
   const chunks = []
   let size = 0
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length
-    if (size > 32 * 1024) throw fail(413, 'Dữ liệu vượt quá dung lượng cho phép.')
+    if (size > max) throw fail(413, 'Dữ liệu vượt quá dung lượng cho phép.')
     chunks.push(chunk)
   }
   try { return JSON.parse(Buffer.concat(chunks).toString()) }
@@ -214,7 +214,7 @@ async function serveMedia(req, res, video) {
   await pipeline(createReadStream(file, { start, end }), res)
 }
 
-const staticFiles = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/edit-styles.js': ['edit-styles.js', 'text/javascript'], '/postcard-captions.js': ['postcard-captions.js', 'text/javascript'], '/video-formats.js': ['video-formats.js', 'text/javascript'] }
+const staticFiles = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/edit-styles.js': ['edit-styles.js', 'text/javascript'], '/postcard-captions.js': ['postcard-captions.js', 'text/javascript'], '/video-formats.js': ['video-formats.js', 'text/javascript'], '/vietnamese-numbers.js': ['vietnamese-numbers.js', 'text/javascript'] }
 const origins = [
   'http://127.0.0.1:' + port, 'http://localhost:' + port,
   ...Object.values(social.view()).filter(item => item.configured).map(item => new URL(item.redirect).origin)
@@ -289,7 +289,7 @@ const server = http.createServer(async (req, res) => {
     }
     const codexShorts = /^\/api\/videos\/([a-f0-9-]+)\/shorts\/(codex|claude-code)$/.exec(route)
     if (req.method === 'POST' && codexShorts) {
-      const input = await body(req)
+      const input = await body(req, 320 * 1024)
       const video = state.videos.find(item => item.id === codexShorts[1])
       if (!video || deleting.has(video.id)) throw fail(404, 'Không tìm thấy video.')
       if (editing.has(video.id)) throw fail(409, 'Video đang được xử lý.')
@@ -304,6 +304,12 @@ const server = http.createServer(async (req, res) => {
       }
       const aspect = resolveAspect(input.aspect,input.vertical,defaultAspect)
       const preset = input.preset ?? defaultPreset
+      const evidence = input.evidence ?? null
+      if (evidence && (preset !== 'saleV2' || !Number.isFinite(evidence.at) || evidence.at < 0 ||
+          typeof evidence.image !== 'string' || evidence.image.length > 280000 ||
+          !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(evidence.image))) {
+        throw fail(400,'Ảnh dẫn chứng hoặc mốc xuất hiện không hợp lệ.')
+      }
       const skill = shareMode === 'timing' ? '' : input.skill ?? ''
       let style
       if (typeof skill !== 'string' || Buffer.byteLength(skill,'utf8') > 20000) throw fail(400, 'SKILL.md tối đa 20 KB.')
@@ -323,7 +329,7 @@ const server = http.createServer(async (req, res) => {
           run.stage = 'exporting'
           await save()
           const mediaUrl = 'http://127.0.0.1:' + port + '/media/' + video.id
-          const clips = await renderHighlights(segments,file,mediaUrl,data,aspect,preset,style)
+          const clips = await renderHighlights(segments,file,mediaUrl,data,aspect,preset,style,evidence)
           run.stage = 'metadata'
           await save()
           await suggestPublishingMetadata({editor,shareMode},clips)

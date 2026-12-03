@@ -1,3 +1,4 @@
+import { formatSpokenNumbers } from './vietnamese-numbers.js'
 import { defaultAspect,videoFormats } from './video-formats.js'
 import { postcardCaptionParts } from './postcard-captions.js'
 import { presets, defaultPreset, resolveStyle, captionParts, fontFamily } from './edit-styles.js'
@@ -218,6 +219,26 @@ async function readEditFile(file, limit, extension) {
   if (!file.name.toLowerCase().endsWith(extension) || file.size > limit) throw new Error('Chọn tệp ' + extension + ' tối đa ' + limit/1000 + ' KB.')
   return (await file.text()).trim()
 }
+async function readEvidence(fields) {
+  const file = fields.get('evidenceImage')
+  if (!file?.size) return null
+  const at = Number(fields.get('evidenceAt'))
+  if (!fields.get('evidenceAt') || !Number.isFinite(at) || at < 0) throw new Error('Nhập giây xuất hiện cho ảnh dẫn chứng.')
+  if (!['image/png','image/jpeg','image/webp'].includes(file.type)) throw new Error('Ảnh dẫn chứng cần là PNG, JPG hoặc WebP.')
+  const bitmap = await createImageBitmap(file)
+  try {
+    const ratio = Math.min(1,720/Math.max(bitmap.width,bitmap.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1,Math.round(bitmap.width*ratio))
+    canvas.height = Math.max(1,Math.round(bitmap.height*ratio))
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#fff'
+    context.fillRect(0,0,canvas.width,canvas.height)
+    context.drawImage(bitmap,0,0,canvas.width,canvas.height)
+    return { at,image:canvas.toDataURL('image/jpeg',.8) }
+  } finally { bitmap.close() }
+}
+
 function codexShortSetup(id, editor) {
   const claude = editor === 'claude-code'
   const label = claude ? 'Claude Code' : 'Codex'
@@ -227,7 +248,7 @@ function codexShortSetup(id, editor) {
   if (run && ['analyzing','planning','exporting','metadata'].includes(run.stage)) { notice('Video này đang được xử lý.'); return }
   const options = Object.entries(presets).map(([key,preset]) => '<label class="preset-option"><input type="radio" name="preset" value="' + key + '"' + (key === (presets[run?.preset] ? run.preset : defaultPreset) ? ' checked' : '') + '><span><b>' + preset.label + '</b><small>' + preset.summary + '</small></span></label>').join('')
   const shareOptions = claude ? '<label>Phạm vi dữ liệu gửi Anthropic<select name="shareMode"><option value="timing">Chỉ mốc thời gian và tín hiệu highlight</option><option value="content">Thêm phụ đề và SKILL.md</option></select></label>' : ''
-  modal('Dựng Shorts qua ' + label, '<p>' + escape(video.title) + '</p><form class="style-editor"><div class="style-editor-controls"><fieldset class="preset-list"><legend>Phong cách biên tập</legend>' + options + '</fieldset><div class="split"><label>Số clip<input name="count" type="number" min="1" max="12" value="3" required></label><label>Số giây mục tiêu<input name="seconds" type="number" min="1" max="180" value="30" required></label></div><label>Tỷ lệ video<select name="aspect">' + aspectOptions() + '</select></label>' + shareOptions + '<details class="style-files"><summary>Nhập skill và kiểu chữ riêng</summary><label>Hướng dẫn biên tập (.md)<input type="file" name="skill" accept=".md,text/markdown"></label><label>Kiểu chữ, màu và phụ đề (.json)<input type="file" name="styleFile" accept=".json,application/json"></label><p id="styleFileFeedback" role="status"></p></details></div><div class="style-preview-section"><h3>Xem thử phong cách</h3><div class="style-preview"><video muted playsinline preload="metadata" src="/media/' + id + '#t=0.001"></video><div class="style-preview-hook"></div><div class="style-preview-caption"><span></span></div></div><small>Chữ minh họa cho clip xuất.</small></div><p class="style-editor-consent"></p><div class="actions style-editor-actions"><button class="primary">Đồng ý và tạo Shorts</button></div></form>')
+  modal('Dựng Shorts qua ' + label, '<p>' + escape(video.title) + '</p><form class="style-editor"><div class="style-editor-controls"><fieldset class="preset-list"><legend>Phong cách biên tập</legend>' + options + '</fieldset><div class="split"><label>Số clip<input name="count" type="number" min="1" max="12" value="3" required></label><label>Số giây mục tiêu<input name="seconds" type="number" min="1" max="180" value="30" required></label></div><label>Tỷ lệ video<select name="aspect">' + aspectOptions() + '</select></label>' + shareOptions + '<details class="style-files"><summary>Nhập skill và kiểu chữ riêng</summary><label>Hướng dẫn biên tập (.md)<input type="file" name="skill" accept=".md,text/markdown"></label><label>Kiểu chữ, màu và phụ đề (.json)<input type="file" name="styleFile" accept=".json,application/json"></label><p id="styleFileFeedback" role="status"></p></details><details class="style-files" data-evidence><summary>Ảnh dẫn chứng</summary><label>Ảnh đánh giá, thông số hoặc sản phẩm<input type="file" name="evidenceImage" accept="image/png,image/jpeg,image/webp"></label><label>Giây xuất hiện trong video nguồn<input type="number" name="evidenceAt" min="0" step="0.01" placeholder="Ví dụ 12,5"></label></details></div><div class="style-preview-section"><h3>Xem thử phong cách</h3><div class="style-preview"><video muted playsinline preload="metadata" src="/media/' + id + '#t=0.001"></video><div class="style-preview-hook"></div><div class="style-preview-caption"><span></span></div></div><small>Chữ minh họa cho clip xuất.</small></div><p class="style-editor-consent"></p><div class="actions style-editor-actions"><button class="primary">Đồng ý và tạo Shorts</button></div></form>')
   const form = dialog.querySelector('.style-editor')
   const preview = form.querySelector('.style-preview')
   const player = preview.querySelector('video')
@@ -262,6 +283,7 @@ function codexShortSetup(id, editor) {
     preview.style.aspectRatio = width + ' / ' + height
     preview.style.setProperty('--edit-short-side',Math.min(1,height/width))
     preview.dataset.preset = key
+    form.querySelector('[data-evidence]').hidden = key !== 'saleV2'
     preview.style.setProperty('--edit-accent',style.accent)
     preview.style.setProperty('--edit-text',style.text)
     preview.style.setProperty('--edit-background',style.background)
@@ -274,7 +296,7 @@ function codexShortSetup(id, editor) {
       line.textContent = text
       return line
     }))
-    const [plain,emphasis] = captionParts(presets[key].sampleCaption,style)
+    const [plain,emphasis] = captionParts(key === 'saleV2' ? formatSpokenNumbers(presets[key].sampleCaption) : presets[key].sampleCaption,style)
     const caption = preview.querySelector('.style-preview-caption > span')
     const accent = document.createElement('strong')
     accent.textContent = emphasis
@@ -297,7 +319,7 @@ function codexShortSetup(id, editor) {
     const preset = fields.get('preset')
     resolveStyle(preset,styleOverrides)
     if (new TextEncoder().encode(JSON.stringify(skill)).length > 23000) throw new Error('Hãy rút gọn SKILL.md để gửi qua Codex.')
-    const result = await post('/api/videos/' + id + '/shorts/' + editor,{ count:Number(fields.get('count')), seconds:Number(fields.get('seconds')), aspect:fields.get('aspect'), shareSubtitles:!claude,shareMode:fields.get('shareMode'),preset,skill,styleOverrides })
+    const result = await post('/api/videos/' + id + '/shorts/' + editor,{ count:Number(fields.get('count')), seconds:Number(fields.get('seconds')), aspect:fields.get('aspect'), shareSubtitles:!claude,shareMode:fields.get('shareMode'),preset,skill,styleOverrides,evidence:preset === 'saleV2' ? await readEvidence(fields) : null })
     store.codexRuns ??= {}
     store.codexRuns[id] = result
     if (form.isConnected && dialog.open) dialog.close()

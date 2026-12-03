@@ -1,8 +1,10 @@
 import path from 'node:path'
 import { videoFormats } from './video-formats.js'
 import { localMetadata } from './clip-metadata.mjs'
-import { buildSalePops } from './sale-pops.js'
-import { displayCaptions } from './edit-styles.js'
+import { buildReferenceAccents, buildSalePops } from './sale-pops.js'
+import { displayCaptions, isSalesPreset } from './edit-styles.js'
+import { planSalesTimeline } from './sales-edit.mjs'
+import { formatSpokenNumbers } from './vietnamese-numbers.js'
 import { transcribe } from './highlight-analysis.mjs'
 import { assessCaptions, keywordFor } from './subtitle-quality.js'
 import { randomUUID } from 'node:crypto'
@@ -39,7 +41,7 @@ async function findChrome() {
   return access(chrome).then(()=>chrome,()=>undefined)
 }
 
-export async function renderHighlights(plan,file,source,data,aspect,preset,style) {
+export async function renderHighlights(plan,file,source,data,aspect,preset,style,evidence) {
   const clips = []
   try {
     const { selectComposition,renderMedia } = await import('@remotion/renderer')
@@ -51,17 +53,36 @@ export async function renderHighlights(plan,file,source,data,aspect,preset,style
       const id = randomUUID()
       const asset = id+'.mp4'
       const outputLocation = path.join(data,asset)
-      const length = segment.end-segment.start
-      const spoken = await transcribe(file,data,Math.round(segment.start*30)/30,length)
+      const start = Math.round(segment.start*30)/30
+      const sourceLength = segment.end-segment.start
+      const spoken = await transcribe(file,data,start,sourceLength)
       const words = spoken.length ? spoken : segment.captions
-      const suggestions = [...(segment.keywords || []),...String(segment.hook || '').split(/\s*\/\s*/u)]
-      const captions = words.filter(cue=>cue.start<length && cue.end>cue.start)
-        .map(cue=>({ ...cue,end:Math.min(cue.end,length) }))
-      const timedCaptions = displayCaptions(captions,preset).map(cue=>({
-        ...cue,keyword:preset==='postcard' || style.captionMode==='keyword' ? keywordFor(cue.text,suggestions) : ''
+      const hook = String(segment.hook || '')
+      const suggestions = [...(segment.keywords || []),...hook.split(/\s*\/\s*/u)]
+      const sourceCaptions = words.filter(cue=>cue.start<sourceLength && cue.end>cue.start)
+        .map(cue=>({ ...cue,end:Math.min(cue.end,sourceLength) }))
+        .sort((a,b)=>a.start-b.start)
+      const sales = isSalesPreset(preset)
+      const evidenceInClip = preset==='saleV2' && evidence && evidence.at>=start && evidence.at<start+sourceLength
+      const keep = evidenceInClip ? [...(segment.keep || []),{start:evidence.at-.15,end:evidence.at+1.8}] : segment.keep
+      const removals = evidenceInClip ? segment.removals?.filter(range=>range.end<=evidence.at-.15 || range.start>=evidence.at+1.8) : segment.removals
+      const { length,captions,sections } = sales
+        ? await planSalesTimeline(file,start,sourceLength,sourceCaptions,removals,keep)
+        : { length:sourceLength,captions:sourceCaptions,sections:[] }
+      const visibleCaptions = sales ? captions.map(cue=>({...cue,text:formatSpokenNumbers(cue.text)})) : captions
+      const visibleSuggestions = sales ? suggestions.map(formatSpokenNumbers) : suggestions
+      const timedCaptions = displayCaptions(visibleCaptions,preset).map(cue=>({
+        ...cue,keyword:preset==='postcard' || style.captionMode==='keyword' ? keywordFor(cue.text,visibleSuggestions) : ''
       }))
-      const pops = preset==='saleV2' ? buildSalePops(timedCaptions,segment.keywords,length) : []
-      const inputProps = { ...size,source,start:segment.start,length,hook:segment.hook,captions:timedCaptions,pops,preset,style,peak:segment.peak,effect:segment.effect,reaction:segment.reaction }
+      const pops = preset==='saleV2' ? buildReferenceAccents(timedCaptions,length) : sales ? buildSalePops(timedCaptions,segment.keywords?.map(formatSpokenNumbers),length) : []
+      const peakSection = sections.find(section=>segment.peak*30 >= section.sourceFrame && segment.peak*30 < section.sourceFrame+section.frames)
+      const peak = peakSection ? segment.peak+(peakSection.outputFrame-peakSection.sourceFrame)/30 : Math.min(segment.peak,length)
+      const evidenceFrame = evidenceInClip ? Math.round((evidence.at-start)*30) : -1
+      const evidenceSection = sections.find(section=>evidenceFrame>=section.sourceFrame && evidenceFrame<section.sourceFrame+section.frames)
+      const evidenceStart = evidenceSection ? (evidenceFrame+evidenceSection.outputFrame-evidenceSection.sourceFrame)/30 : evidenceFrame/30
+      const card = evidenceInClip && (evidenceSection || !sections.length)
+        ? { image:evidence.image,start:evidenceStart,end:Math.min(length,evidenceStart+1.8) } : null
+      const inputProps = { ...size,source,start,length,sections,hook:sales ? formatSpokenNumbers(hook) : hook,captions:timedCaptions,pops,evidence:card,preset,style,peak,effect:segment.effect,reaction:segment.reaction }
       const clip = { id,asset,title:segment.title,type:'video/mp4',created:Date.now(),duration:length }
       clips.push(clip)
       const composition = await selectComposition({serveUrl,id:'ClipflowHighlight',inputProps,browserExecutable})

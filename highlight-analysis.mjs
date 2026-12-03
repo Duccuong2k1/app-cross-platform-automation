@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { access, readFile, unlink } from 'node:fs/promises'
+import { access, readFile, unlink, mkdtemp, rm } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 const execute = promisify(execFile)
@@ -22,17 +23,44 @@ function captionsFrom(text) {
   })
 }
 
+async function transcribeWithCli(file, model, language, start, duration) {
+  const temp = await mkdtemp(path.join(tmpdir(),'clipflow-speech-'))
+  const wav = path.join(temp,'audio.wav')
+  const output = path.join(temp,'captions')
+  try {
+    await execute(ffmpeg, [
+      '-nostdin','-v','error','-ss',String(start),'-i',file,'-t',String(duration),
+      '-map','0:a:0','-vn','-ar','16000','-ac','1','-c:a','pcm_s16le',wav
+    ], {timeout:120000})
+    await execute(process.env.CLIPFLOW_WHISPER_PATH || 'whisper-cli', [
+      '-m',model,'-f',wav,'-l',language,'-osrt','-of',output,'-ml','64','-sow','-np','-ng'
+    ], {timeout:900000,maxBuffer:8*1024*1024})
+    return captionsFrom(await readFile(output+'.srt','utf8'))
+  } finally {
+    await rm(temp,{recursive:true,force:true}).catch(() => {})
+  }
+}
+
 export async function transcribe(file, data, start = 0, duration = 3600) {
-  const model = path.resolve(process.env.CLIPFLOW_WHISPER_MODEL || path.join(data,'ggml-tiny.bin'))
+  const candidates = process.env.CLIPFLOW_WHISPER_MODEL
+    ? [process.env.CLIPFLOW_WHISPER_MODEL]
+    : ['ggml-base.bin','ggml-tiny.bin'].map(name => path.join(data,name))
+  const available = await Promise.all(candidates.map(file => access(file).then(() => path.resolve(file), () => null)))
+  const model = available.find(Boolean)
+  if (!model) return []
+  const language = /^[a-z]{2}$/.test(process.env.CLIPFLOW_WHISPER_LANGUAGE || '') ? process.env.CLIPFLOW_WHISPER_LANGUAGE : 'auto'
+  try {
+    const captions = await transcribeWithCli(file,model,language,start,duration)
+    if (captions.length) return captions
+  } catch {}
   const name = path.basename(model)
   if (!/^[\w.-]+\.bin$/i.test(name)) return []
   const output = 'whisper-' + randomUUID() + '.srt'
   const target = path.join(path.dirname(model),output)
   try {
-    await access(model)
     await execute(ffmpeg, [
       '-nostdin','-v','error','-ss',String(start),'-i',file,'-map','0:a:0','-vn',
-      '-af','atrim=duration='+duration+',asetpts=PTS-STARTPTS,whisper=model=' + name + ':language=' + (/^[a-z]{2}$/.test(process.env.CLIPFLOW_WHISPER_LANGUAGE || '') ? process.env.CLIPFLOW_WHISPER_LANGUAGE : 'auto') + ':queue=15:use_gpu=false:format=srt:destination=' + output,
+      '-af','atrim=duration='+duration+',asetpts=PTS-STARTPTS,whisper=model=' + name + ':language=' + language + ':queue=15:use_gpu=false:format=srt:destination=' + output,
       '-f','null','-'
     ], {cwd:path.dirname(model),timeout:900000})
     return captionsFrom(await readFile(target,'utf8'))

@@ -60,15 +60,19 @@ Quay lại Clipflow và dán JSON mà trợ lý trả về. Thẻ video hiển t
 
 ### Dựng highlight qua Codex và Remotion
 
-Chạy npm install để cài Remotion và các phụ thuộc. Cài Codex CLI và đăng nhập một lần bằng codex login với cùng người dùng Windows đang chạy Studio. Kiểm tra bằng codex login status. Remotion dùng Chrome trên máy hoặc trình duyệt headless tương thích. CLIPFLOW_CHROME_PATH có thể trỏ đến Chrome.
+Chạy `npm install` để cài Remotion và các phụ thuộc. Cài Codex CLI và chạy `codex login` với cùng tài khoản hệ điều hành đang chạy Studio. Kiểm tra bằng `codex login status`. Nếu Studio không tìm thấy Codex qua PATH, đặt `CLIPFLOW_CODEX_PATH` trong `.env` thành đường dẫn tuyệt đối đến tệp thực thi Codex và khởi động lại bằng `npm start`. Remotion dùng Chrome hoặc trình duyệt headless tương thích. Có thể đặt `CLIPFLOW_CHROME_PATH` để chỉ định Chrome.
 
 Trong thư viện bấm **Tạo qua Codex**, chọn số clip rồi bấm **Đồng ý và tạo Shorts**. Studio đọc phụ đề có sẵn hoặc dùng bộ lọc Whisper của FFmpeg để chuyển lời nói thành phụ đề tại máy. Mô hình Whisper đa ngôn ngữ ggml-tiny.bin được tìm trong thư mục dữ liệu, hoặc đặt đường dẫn tệp qua CLIPFLOW_WHISPER_MODEL. Khi có mô hình và bộ lọc Whisper, Studio có thể xử lý lời nói ngay cả với video chưa có phụ đề.
 
-Studio gửi mốc chuyển cảnh, đỉnh âm lượng, trích đoạn phụ đề và các khung thời gian gợi ý qua phiên Codex đã đăng nhập. Remotion tự dựng chữ mở đầu, phụ đề, zoom hoặc flash nhẹ và reaction vào MP4 cục bộ. Nếu không đọc được lời nói, Studio dùng các tín hiệu âm thanh và chuyển cảnh, đồng thời bỏ reaction dựa trên lời thoại. Phụ đề và phân tích tín hiệu được xử lý cho tối đa một giờ đầu của video.
+Studio gửi mốc chuyển cảnh, đỉnh âm lượng, trích đoạn phụ đề và các khung thời gian gợi ý qua phiên Codex đã đăng nhập. Khi dựng từng clip, Studio nhận dạng lại chính đoạn audio được cắt để phụ đề xuất hiện theo từng câu hoặc cụm thoại. Remotion ghép phụ đề, chữ mở đầu và hiệu ứng vào MP4 cục bộ. Nếu nhận dạng clip không có kết quả, Studio dùng phụ đề sẵn có tương ứng với đoạn cắt. Phụ đề và phân tích tín hiệu được xử lý cho tối đa một giờ đầu của video nguồn.
+
+Studio hỗ trợ `whisper-cli` từ whisper.cpp khi FFmpeg thiếu bộ lọc Whisper. Trên macOS có thể cài bằng `brew install whisper-cpp`. Đặt mô hình đa ngôn ngữ `ggml-base.bin` hoặc `ggml-tiny.bin` trong thư mục dữ liệu, hoặc đặt đường dẫn qua `CLIPFLOW_WHISPER_MODEL`. Có thể chỉ định tệp thực thi bằng `CLIPFLOW_WHISPER_PATH` và ngôn ngữ bằng `CLIPFLOW_WHISPER_LANGUAGE=vi`.
 
 Thẻ video hiển thị các bước phân tích, chọn highlight, dựng MP4 và hoàn tất. Giữ Studio chạy đến khi tác vụ hoàn tất. Các clip xuất hiện trong thư viện và có thể phát trực tiếp.
 
 ### Phong cách và tệp biên tập
+
+Mặc định, lượt dựng mới chọn **Kêu gọi mua hàng V2**. Hai preset bán hàng dùng [skill biên tập bán hàng](styles/keu-goi-mua-hang/SKILL.md) để đề xuất bỏ câu đệm và câu lặp. Studio rút khoảng lặng dựa trên audio, ghép lại hình và tiếng, rồi cập nhật mốc phụ đề trên clip đã cắt. Phụ đề hiển thị số lượng, giá và tỷ lệ phần trăm bằng chữ số. Preset V2 lấy phong cách từ video Kelssie với chữ số xanh thép, phụ đề trắng gần giữa khung và chữ nghiêng vàng. Mục **Ảnh dẫn chứng** cho phép chọn ảnh thật và nhập số giây trên video nguồn. Studio hiển thị ảnh khi đoạn đó được giữ lại trong clip và xử lý ảnh trên máy.
 
 Chọn **Review sản phẩm**, **Postcard** hoặc **Kêu gọi mua hàng** trong **Tạo qua Codex**. Xem thử câu mở đầu và phụ đề trên khung video. Trong **Nhập skill và kiểu chữ riêng**, bạn có thể chọn SKILL.md hoặc một tệp Markdown tối đa 20 KB. Clipflow gửi nội dung như ghi chú biên tập cho Codex. Tệp có thể mô tả cách chọn highlight, giọng chữ và khi nào nên dùng reaction. Clipflow không chạy script hoặc cài công cụ từ tệp.
 
@@ -86,7 +90,7 @@ Tệp style.json (tối đa 4 KB) thay đổi các thuộc tính hiển thị c�
       "reactions": false
     }
 
-Chỉ cần khai báo các trường muốn đổi. Màu dùng mã hex sáu chữ số. font nhận sans hoặc serif. captionSize từ 30 đến 48 và được tính theo khung rộng 720 px. captionPosition từ 10 đến 26, tính theo phần trăm từ đáy. captionMode nhận plain hoặc keyword. effects nhận none, soft hoặc lively.
+Chỉ cần khai báo các trường muốn đổi. Màu dùng mã hex sáu chữ số. font nhận sans hoặc serif. captionSize từ 30 đến 48 và được tính theo khung rộng 720 px. captionPosition từ 10 đến 48, tính theo phần trăm từ đáy. captionMode nhận plain hoặc keyword. effects nhận none, soft hoặc lively.
 
 ### Tạo Shorts qua Claude Code
 

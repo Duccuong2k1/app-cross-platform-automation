@@ -1,4 +1,5 @@
-export const defaultPreset = 'review'
+export const defaultPreset = 'saleV2'
+export const isSalesPreset = preset => preset === 'sale' || preset === 'saleV2'
 export const presets = {
   review: {
     label:'Review sản phẩm', summary:'Vàng viền xanh · mỗi cảnh một lợi ích',
@@ -19,10 +20,10 @@ export const presets = {
     style:{ accent:'#5FF2D8', text:'#FFFFFF', background:'#0B4F4A', font:'sans', captionSize:42, captionPosition:20, captionMode:'keyword', effects:'lively', reactions:false }
   },
   saleV2: {
-    label:'Kêu gọi mua hàng V2', summary:'Chữ bật theo từ khóa · phụ đề trắng/vàng',
-    sampleHook:'SĂN DEAL / CỰC HỜI', sampleCaption:'Vải kaki dày dặn',
-    guidance:'Theo style-keu-goi-mua-hang-v2: chọn đoạn có lời thoại nêu lợi ích, chất liệu, số lượng, giá, quà hoặc CTA. Trả 5 cụm từ khóa ngắn chép đúng từ thoại để dùng xuyên suốt clip. Chỉ dùng giá, ngày, ưu đãi và độ khan hiếm có trong nguồn. Giữ hook mint ngắn, không dùng reaction.',
-    style:{ accent:'#FFE41C', text:'#FFFFFF', background:'#0B4F4A', font:'sans', captionSize:42, captionPosition:21, captionMode:'keyword', effects:'lively', reactions:false }
+    label:'Kêu gọi mua hàng V2', summary:'Chữ trắng động · số xanh thép · thẻ dẫn chứng',
+    sampleHook:'24% / Co giãn tốt', sampleCaption:'Mức giảm là hai mươi bốn phần trăm',
+    guidance:'Theo skill Kêu gọi mua hàng: mở bằng lợi ích hoặc số liệu thật, giữ các cảnh chứng minh và chọn chỗ đổi góc tự nhiên. Gợi ý từ nhấn ngắn có trong lời thoại. Ưu tiên zoom nhẹ hoặc chuyển cảnh có sẵn trong nguồn; hạn chế flash và bỏ reaction.',
+    style:{ accent:'#91D8E4', text:'#FFFFFF', background:'#263D4D', font:'sans', captionSize:39, captionPosition:42, captionMode:'keyword', effects:'lively', reactions:false }
   }
 }
 
@@ -33,7 +34,7 @@ const enumOf = (...options) => value => options.includes(value)
 const integer = (min,max) => value => Number.isInteger(value) && value >= min && value <= max
 const validators = {
   accent:hex, text:hex, background:hex, font:enumOf('sans','serif'),
-  captionSize:integer(30,48), captionPosition:integer(10,26),
+  captionSize:integer(30,48), captionPosition:integer(10,48),
   captionMode:enumOf('plain','keyword'), effects:enumOf('none','soft','lively'),
   reactions:value => typeof value === 'boolean'
 }
@@ -72,7 +73,7 @@ export function displayCaptions(captions,preset) {
     }
     words.forEach((text,index)=>{
       const at = offset(elapsed)
-      if (group.length && (group.length >= (preset === 'saleV2' ? 6 : 10) || chars+text.length+1 > charLimit)) finish(at)
+      if (group.length && (/[.!?…]$/u.test(group.at(-1).text) || chars+text.length+1 > charLimit)) finish(at)
       group.push({text,at})
       chars += text.length+1
       elapsed += weights[index]
