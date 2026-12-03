@@ -29,7 +29,7 @@ const dialog = $('#dialog')
 const platform = { yt:'YouTube Shorts', fb:'Facebook Reels', tt:'TikTok', ig:'Instagram Reels' }
 const developerConsole = { yt:'https://console.cloud.google.com/apis/credentials', fb:'https://developers.facebook.com/apps/', tt:'https://developers.tiktok.com/apps/', ig:'https://developers.facebook.com/apps/' }
 const platformIcon = key => '<span class="platform ' + key + '" title="' + platform[key] + '">' + icon(key) + '</span>'
-const statuses = { all:'Tất cả', draft:'Bản nháp', scheduled:'Đã lên lịch', published:'Đã đăng', failed:'Cần xử lý', sending:'Đang gửi', canceled:'Đã hủy' }
+const statuses = { bufferSending:'Buffer đang đăng', bufferPending:'Chờ gửi lịch sang Buffer', manual:'Cần đăng thủ công', approval:'Chờ duyệt trong Buffer', all:'Tất cả', draft:'Bản nháp', scheduled:'Đã lên lịch', published:'Đã đăng', failed:'Cần xử lý', sending:'Đang gửi', canceled:'Đã hủy' }
 const pages = {
   library:['grid','Thư viện video','Quản lý, chỉnh sửa và phân phối video ngắn từ một nơi.'],
   schedule:['calendar','Lịch đăng','Theo dõi lịch và kết quả đăng của từng nền tảng.'],
@@ -89,7 +89,7 @@ function intro() {
 function videoStatus(video) {
   if (video.photo) return video.status
   const jobs = store.jobs.filter(job => job.videoId === video.id)
-  return ['failed','sending','scheduled','published'].find(status => jobs.some(job => job.status === status)) || 'draft'
+  return ['failed','sending','scheduled','approval','manual','published'].find(status => jobs.some(job => job.status === status)) || 'draft'
 }
 function card(video) {
   const demo = Boolean(video.photo)
@@ -107,13 +107,16 @@ function card(video) {
     (session.stage !== 'done' ? '<button class="icon-button" data-resume-short="' + video.id + '"' + (renderingShorts.has(video.id) ? ' disabled' : '') + '>Tiếp tục</button>' : '') + '</div>' : ''
   const codexRun = store.codexRuns?.[video.id]
   const editorLabel = codexRun?.editor === 'claude-code' ? 'Claude Code' : 'Codex'
-  const codexProgress = codexRun && { analyzing:'Đang phân tích video', planning:'Đang chọn highlight', exporting:'Remotion đang dựng MP4', done:'Đã xuất ' + codexRun.count + ' clip', failed:'Tạo Shorts gặp lỗi' }[codexRun.stage] + ' · ' + editorLabel
+  const codexProgress = codexRun && { analyzing:'Đang phân tích video', planning:'Đang chọn highlight', exporting:'Đang dựng và đối chiếu phụ đề', metadata:'Đang gợi ý nội dung đăng', done:'Đã xuất ' + codexRun.count + ' clip', failed:'Tạo Shorts gặp lỗi' }[codexRun.stage] + ' · ' + editorLabel
   const codexStatus = codexProgress ? '<div class="card-ai-status"><span class="badge ' + (codexRun.stage === 'failed' ? 'failed' : codexRun.stage === 'done' ? 'published' : 'scheduled') + '">' + codexProgress + (Object.hasOwn(presets,codexRun.preset) ? ' · ' + presets[codexRun.preset].label : '') + '</span></div>' + (codexRun.message ? '<p class="meta">' + escape(codexRun.message) + '</p>' : '') : ''
+  const quality = video.subtitleQuality
+  const qualityStatus = quality ? '<div class="card-ai-status"><span class="badge ' + (quality.status === 'checked' ? 'published' : 'scheduled') + '">' +
+    (quality.status === 'checked' ? 'Đã đối chiếu lời thoại' : 'Phụ đề cần xem lại') + '</span><button class="icon-button" data-quality="' + video.id + '">Kết quả phụ đề</button></div>' : ''
   const localProgress = localShortRuns.get(video.id)
   const localStatus = localProgress ? '<div class="card-ai-status"><span class="badge">' + escape(localProgress) + '</span></div>' : ''
   const aiActions = demo ? '' : '<div class="card-ai" aria-label="Trợ lý tạo Shorts"><span>' + icon('bolt') + ' Tạo Shorts với AI</span>' +
-    '<button data-shorts="' + video.id + '" data-codex-shorts="codex">Tạo qua Codex</button><button data-shorts="' + video.id + '" data-codex-shorts="claude-code">Tạo qua Claude Code</button></div><div class="card-ai"><button data-shorts="' + video.id + '">Tạo tự động theo thời lượng</button></div>' + codexStatus + localStatus + aiStatus
-  return '<article class="card" data-video="' + video.id + '">' + preview + '<div class="card-body"><h3>' + escape(video.title) + '</h3><div class="card-meta"><p class="meta">' + (demo ? 'Video mẫu · 9:16' : date(video.created)) + '</p>' + (demo ? '' : status) + '</div><div class="card-foot"><div class="brands">' + (channels.map(platformIcon).join('') || 'Chưa chọn kênh') + '</div><div class="card-actions"><button class="icon-button" data-edit="' + video.id + '">Chỉnh sửa</button>' + (demo ? '' : '<button class="icon-button delete-video" data-delete="' + video.id + '">Xóa</button>') + '</div></div>' + aiActions + '</div></article>'
+    '<button data-shorts="' + video.id + '" data-codex-shorts="codex">Tạo qua Codex</button><button data-shorts="' + video.id + '" data-codex-shorts="claude-code">Tạo qua Claude Code</button></div><div class="card-ai"><button data-shorts="' + video.id + '">Tạo tự động theo thời lượng</button></div>' + codexStatus + localStatus + aiStatus + qualityStatus + (demo ? '' : '<div class="card-ai-status"><button class="icon-button" data-post-suggestions="' + video.id + '">Gợi ý nội dung đăng</button></div>')
+  return '<article class="card" data-video="' + video.id + '">' + preview + '<div class="card-body"><h3>' + escape(video.title) + '</h3><div class="card-meta"><p class="meta">' + (demo ? 'Video mẫu · 9:16' : date(video.created)) + '</p>' + (demo ? '' : status) + '</div><div class="card-foot"><div class="brands">' + (channels.map(platformIcon).join('') || 'Chưa chọn kênh') + '</div><div class="card-actions"><button class="icon-button" data-edit="' + video.id + '">Chỉnh sửa</button>' + (demo ? '' : '<button class="icon-button" data-publish="' + video.id + '">Đăng</button><button class="icon-button delete-video" data-delete="' + video.id + '">Xóa</button>') + '</div></div>' + aiActions + '</div></article>'
 }
 function drawCards() {
   const collection = store.videos.length ? store.videos : sample
@@ -152,10 +155,15 @@ function render() {
     $('#search').addEventListener('input', event => { query = event.target.value; drawCards() })
   }
   if (current === 'schedule') {
-    main.innerHTML = intro() + '<div class="list">' + ([...store.jobs].sort((a,b) => b.when - a.when).map(job => '<div class="schedule-row"><div><h3>' + escape(job.title) + '</h3><p>' + platform[job.channel] + ' · ' + date(job.when) + '</p>' + (job.postId ? '<p>Mã bài đăng ' + escape(job.postId) + (job.visibility === 'private' ? ' · YouTube đang để riêng tư' : '') + '</p>' : '') + (job.error ? '<p>' + escape(job.error) + '</p>' : '') + '</div><div class="actions">' + badge(job.status) + (job.status === 'scheduled' ? '<button data-job="' + job.id + '" data-action="cancel">Hủy lịch</button>' : '') + (job.status === 'failed' && store.videos.some(video => video.id === job.videoId) ? '<button data-job="' + job.id + '" data-action="retry">Thử lại</button>' : '') + '</div></div>').join('') || '<p>Chưa có lịch đăng. Mở video trong thư viện để tạo lịch.</p>') + '</div>'
+    main.innerHTML = intro() + '<div class="section-head"><h2>Lịch theo kênh</h2><button class="primary" data-pick-video' + (store.videos.length ? '' : ' disabled') + '>' + icon('plus') + ' Chọn video để đăng</button></div><div class="list">' + ([...store.jobs].sort((a,b) => b.when - a.when).map(job => '<div class="schedule-row"><div><h3>' + escape(job.title) + '</h3><p>' + platform[job.channel] + (job.channelName ? ' · ' + escape(job.channelName) + ' · ' + escape(job.bufferWorkspace) : '') + ' · ' + date(job.when) + '</p>' + ((job.bufferPostId || job.postId) ? '<p>' + (job.bufferPostId ? 'Mã bài Buffer ' : 'Mã bài đăng ') + escape(job.bufferPostId || job.postId) + (job.visibility === 'private' ? ' · YouTube đang để riêng tư' : '') + '</p>' : '') + (job.error ? '<p>' + escape(job.error) + '</p>' : '') + '</div><div class="actions">' + badge(job.status === 'scheduled' && job.bufferChannelId && !job.bufferPostId ? 'bufferPending' : job.status) + (job.status === 'scheduled' ? '<button data-job="' + job.id + '" data-action="cancel">Hủy lịch</button>' : '') + (job.status === 'failed' && !job.bufferCreateStarted && !job.bufferPostId && store.videos.some(video => video.id === job.videoId) ? '<button data-job="' + job.id + '" data-action="retry">Thử lại</button>' : '') + '</div></div>').join('') || '<p>Chưa có lịch đăng. Mở video trong thư viện để tạo lịch.</p>') + '</div>'
   }
   if (current === 'channels') {
-    main.innerHTML = intro() + '<div class="list">' + Object.entries(platform).map(([key,label]) => {
+    const buffer = store.buffer || {}
+    const channels = buffer.channels || []
+    const rows = channels.map(channel => '<div class="channel"><div>' + platformIcon(channel.platform) + '<div><h3>' + escape(channel.name) + '</h3><p>' + escape(channel.workspace) + ' · ' + escape(channel.descriptor || platform[channel.platform]) + '</p></div></div><small>' + escape(channel.unavailable || 'Đã đồng bộ') + '</small></div>').join('')
+    const message = !buffer.enabled ? 'Đặt CLIPFLOW_BUFFER_API_KEY trên máy chạy Studio để đồng bộ nhiều tài khoản.' : !buffer.mediaReady ? 'Đã cấu hình Buffer. Cần cấu hình R2 để đăng MP4.' : 'Clipflow dùng R2 để cung cấp URL video cho các kênh Buffer đã chọn.'
+    const bufferPanel = '<section class="list buffer-panel"><div class="section-head"><h2>Buffer</h2><div class="actions"><a class="setup-link" href="https://publish.buffer.com/settings/channels" target="_blank" rel="noopener noreferrer">Thêm kênh trên Buffer</a><button data-buffer-sync' + (buffer.enabled ? '' : ' disabled') + '>Đồng bộ kênh</button></div></div><p>' + message + '</p>' + (rows ? '<div class="buffer-channels">' + rows + '</div>' : '') + '</section>'
+    main.innerHTML = intro() + bufferPanel + '<div class="list">' + Object.entries(platform).map(([key,label]) => {
       const account = store.social?.[key]?.account
       const publish = store.channels.includes(key)
       const status = [account ? 'Đã liên kết ' + escape(account.name) : 'Chưa liên kết tài khoản', publish ? 'Có dịch vụ đăng' : 'Chưa sẵn sàng đăng'].join(' · ')
@@ -216,7 +224,7 @@ function codexShortSetup(id, editor) {
   const video = store.videos.find(item => item.id === id)
   if (!video) return
   const run = store.codexRuns?.[id]
-  if (run && ['analyzing','planning','exporting'].includes(run.stage)) { notice('Video này đang được xử lý.'); return }
+  if (run && ['analyzing','planning','exporting','metadata'].includes(run.stage)) { notice('Video này đang được xử lý.'); return }
   const options = Object.entries(presets).map(([key,preset]) => '<label class="preset-option"><input type="radio" name="preset" value="' + key + '"' + (key === (presets[run?.preset] ? run.preset : defaultPreset) ? ' checked' : '') + '><span><b>' + preset.label + '</b><small>' + preset.summary + '</small></span></label>').join('')
   const shareOptions = claude ? '<label>Phạm vi dữ liệu gửi Anthropic<select name="shareMode"><option value="timing">Chỉ mốc thời gian và tín hiệu highlight</option><option value="content">Thêm phụ đề và SKILL.md</option></select></label>' : ''
   modal('Dựng Shorts qua ' + label, '<p>' + escape(video.title) + '</p><form class="style-editor"><div class="style-editor-controls"><fieldset class="preset-list"><legend>Phong cách biên tập</legend>' + options + '</fieldset><div class="split"><label>Số clip<input name="count" type="number" min="1" max="12" value="3" required></label><label>Số giây mục tiêu<input name="seconds" type="number" min="1" max="180" value="30" required></label></div><label>Tỷ lệ video<select name="aspect">' + aspectOptions() + '</select></label>' + shareOptions + '<details class="style-files"><summary>Nhập skill và kiểu chữ riêng</summary><label>Hướng dẫn biên tập (.md)<input type="file" name="skill" accept=".md,text/markdown"></label><label>Kiểu chữ, màu và phụ đề (.json)<input type="file" name="styleFile" accept=".json,application/json"></label><p id="styleFileFeedback" role="status"></p></details></div><div class="style-preview-section"><h3>Xem thử phong cách</h3><div class="style-preview"><video muted playsinline preload="metadata" src="/media/' + id + '#t=0.001"></video><div class="style-preview-hook"></div><div class="style-preview-caption"><span></span></div></div><small>Chữ minh họa cho clip xuất.</small></div><p class="style-editor-consent"></p><div class="actions style-editor-actions"><button class="primary">Đồng ý và tạo Shorts</button></div></form>')
@@ -230,8 +238,8 @@ function codexShortSetup(id, editor) {
     skillInput.disabled = timing
     form.querySelector('.style-editor-consent').textContent = claude
       ? timing ? 'Claude Code gửi mốc thời gian, chuyển cảnh và đỉnh âm lượng tới Anthropic. Phụ đề được giữ và ghép trên máy.'
-        : 'Claude Code gửi mốc highlight, trích đoạn phụ đề và nội dung SKILL.md bạn chọn tới Anthropic. Remotion xuất MP4 trên máy.'
-      : 'Clipflow gửi mốc highlight, trích đoạn phụ đề và nội dung SKILL.md bạn chọn tới OpenAI qua Codex. Remotion xuất MP4 trên máy.'
+        : 'Claude Code gửi mốc highlight, trích đoạn phụ đề và nội dung SKILL.md bạn chọn tới Anthropic để dựng và gợi ý nội dung đăng. Remotion xuất MP4 trên máy.'
+      : 'Clipflow gửi mốc highlight, trích đoạn phụ đề và nội dung SKILL.md bạn chọn tới OpenAI qua Codex để dựng và gợi ý nội dung đăng. Remotion xuất MP4 trên máy.'
   }
   form.elements.shareMode?.addEventListener('change',syncDisclosure)
   syncDisclosure()
@@ -438,15 +446,116 @@ function reviewShorts(id, options, segments) {
     notice('Đã tạo ' + result.clips.length + ' clip trong thư viện.')
   })
 }
-function publish(id) {
+function pickScheduledVideo(initialQuery = '') {
+  const videos = [...store.videos].sort((a,b) => b.created-a.created)
+  const searchable = value => value.toLocaleLowerCase('vi').normalize('NFD').replace(/\p{M}/gu,'').replaceAll('đ','d')
+  modal('Chọn video để đăng','<div class="schedule-picker"><div class="picker-search"><label class="search" for="schedule-video-search">' + icon('search') + '<input type="search" id="schedule-video-search" aria-label="Tìm video theo tên" placeholder="Tìm theo tên video…" value="' + escape(initialQuery) + '"></label><small id="schedule-video-count" aria-live="polite"></small></div><div id="schedule-video-grid" class="schedule-video-grid"></div></div>')
+  const query = $('#schedule-video-search')
+  const grid = $('#schedule-video-grid')
+  const count = $('#schedule-video-count')
+  const observer = new IntersectionObserver(entries => {
+    for (const {isIntersecting,target} of entries) {
+      if (!isIntersecting) continue
+      target.src = target.dataset.preview
+      observer.unobserve(target)
+    }
+  },{root:dialog,rootMargin:'100px'})
+  function closePicker() {
+    observer.disconnect()
+    dialog.removeEventListener('close',closePicker)
+  }
+  dialog.addEventListener('close',closePicker,{once:true})
+  function draw() {
+    observer.disconnect()
+    const term = searchable(query.value.trim())
+    const matches = videos.filter(video => searchable(video.title).includes(term))
+    count.textContent = matches.length + ' video'
+    grid.innerHTML = matches.map(video => '<button type="button" class="schedule-video-card" data-video-id="' + escape(video.id) + '"><span class="schedule-video-frame">' + icon('play') + '<video muted playsinline preload="metadata" aria-hidden="true" data-preview="/media/' + escape(video.id) + '#t=0.1"></video></span><span class="schedule-video-details"><strong>' + escape(video.title) + '</strong><small>' + (video.subtitleQuality ? 'Clip đã dựng · ' : '') + date(video.created) + '</small></span></button>').join('') || '<div class="empty"><p>' + (videos.length ? 'Không tìm thấy video theo tên này.' : 'Thư viện chưa có video.') + '</p></div>'
+    grid.querySelectorAll('video').forEach(player => {
+      player.addEventListener('loadeddata',() => player.classList.add('ready'),{once:true})
+      observer.observe(player)
+    })
+  }
+  query.addEventListener('input',draw)
+  grid.addEventListener('click',event => {
+    const button = event.target.closest('[data-video-id]')
+    if (!button) return
+    closePicker()
+    publish(button.dataset.videoId,query.value)
+  })
+  draw()
+  query.focus()
+}
+function showSubtitleQuality(id) {
+  const video = store.videos.find(item=>item.id===id)
+  const quality = video?.subtitleQuality
+  if (!quality) return
+  const issues = quality.issues.map(issue=>'<div class="schedule-row"><div><h3>' + escape(issue.message) + '</h3>' +
+    (issue.caption ? '<p>Phụ đề · ' + escape(issue.caption) + '</p>' : '') + (issue.heard ? '<p>Nghe lại · ' + escape(issue.heard) + '</p>' : '') +
+    '</div><button data-quality-time="' + issue.time + '">' + issue.time.toFixed(1) + ' giây</button></div>').join('')
+  modal('Kiểm tra lời thoại và phụ đề','<video controls playsinline preload="metadata" src="/media/' + video.id + '"></video><p>' +
+    escape(quality.reason || (quality.status === 'checked' ? 'Đối chiếu tự động chưa thấy khác biệt đáng kể.' : 'Có đoạn lệch mốc hoặc nghi sai từ, dấu hay chính tả.')) + '</p>' +
+    (quality.keywords.length ? '<p>Từ khóa được chọn · ' + escape(quality.keywords.join(', ')) + '</p>' : '') +
+    (issues ? '<div class="list">' + issues + '</div>' : '') + '<div class="actions"><button class="primary" data-publish="' + video.id + '">Chọn kênh đăng</button></div>')
+  const player = dialog.querySelector('video')
+  dialog.querySelectorAll('[data-quality-time]').forEach(button=>button.onclick = () => {
+    player.currentTime = Number(button.dataset.qualityTime)
+    player.play().catch(()=>{})
+  })
+}
+function showPostSuggestions(id, options = {}) {
+  const video = store.videos.find(item=>item.id===id)
+  if (!video) return
+  const suggestion = video.suggestedPost
+  const editor = options.editor || (suggestion?.source === 'claude-code' ? 'claude-code' : 'codex')
+  const source = suggestion ? {codex:'Codex','claude-code':'Claude Code',local:'Tạo cục bộ từ phụ đề'}[suggestion.source] : ''
+  const result = suggestion ? '<div class="list"><p>Đề xuất từ ' + escape(source) + '</p><label>Tiêu đề<input readonly value="' + escape(suggestion.title) + '"></label><label>Mô tả<textarea readonly rows="3">' + escape(suggestion.description) + '</textarea></label><label>Hashtag<input readonly value="' + escape(suggestion.hashtags.join(' ')) + '"></label><div class="actions"><button type="button" id="copyPostSuggestion">Sao chép</button><button type="button" data-publish="' + id + '">Dùng để đăng</button></div></div>' : ''
+  modal('Gợi ý nội dung đăng','<p>' + escape(video.title) + '</p><form><label>Trợ lý<select name="editor"><option value="codex"' + (editor === 'codex' ? ' selected' : '') + '>Codex</option><option value="claude-code"' + (editor === 'claude-code' ? ' selected' : '') + '>Claude Code</option></select></label><label>Chủ đề bổ sung (tùy chọn)<input name="topic" maxlength="400" placeholder="Ví dụ: so sánh máy xay cầm tay" value="' + escape(options.topic || '') + '"></label><p id="suggestionDisclosure"></p><div class="actions"><button class="primary">Tạo gợi ý</button></div>' + result + '</form>')
+  const form = dialog.querySelector('form')
+  const disclosure = $('#suggestionDisclosure')
+  function showDisclosure() {
+    const recipient = form.elements.editor.value === 'claude-code' ? 'Anthropic qua Claude Code' : 'OpenAI qua Codex'
+    disclosure.textContent = 'Khi bấm tạo, Clipflow gửi trích đoạn lời thoại từ tối đa 3 phút đầu và chủ đề bạn nhập đến ' + recipient + '. Tệp video được giữ trên máy.'
+  }
+  form.elements.editor.addEventListener('change',showDisclosure)
+  showDisclosure()
+  if (suggestion) $('#copyPostSuggestion').onclick = async () => {
+    const text = [suggestion.title,suggestion.description,suggestion.hashtags.join(' ')].filter(Boolean).join('\n\n')
+    try { await navigator.clipboard.writeText(text); notice('Đã sao chép nội dung đăng.') }
+    catch { notice('Không sao chép được. Bạn có thể chọn và sao chép từng trường.') }
+  }
+  formAction(async fields => {
+    const options = {editor:fields.get('editor'),topic:fields.get('topic')}
+    $('#feedback').textContent = 'Đang nghe clip và tạo nội dung theo chủ đề…'
+    const result = await post('/api/videos/' + id + '/post-suggestions',{ ...options,shareTranscript:true })
+    video.suggestedPost = result.suggestedPost
+    if (current === 'library') drawCards()
+    if (dialog.open && form.isConnected) showPostSuggestions(id,options)
+    notice('Đã lưu gợi ý tiêu đề, mô tả và hashtag.')
+  })
+}
+function publish(id, pickerQuery) {
   const video = store.videos.find(item => item.id === id)
   if (!video) return
-  if (!store.channels.length) return modal('Đăng đa nền tảng', '<p>Hãy kết nối YouTube và cấp quyền tải video lên, hoặc cấu hình dịch vụ đăng cho kênh trong mục Kênh kết nối.</p><div class="actions"><button data-navigate="channels">Xem kênh kết nối</button></div>')
-  modal('Đăng hoặc hẹn giờ', '<p>' + escape(video.title) + '</p><form><div class="options">' + Object.entries(platform).map(([key,label]) => '<label><input type="checkbox" name="channels" value="' + key + '"' + (store.channels.includes(key) ? '' : ' disabled') + '>' + label + '</label>').join('') + '</div><label>Mô tả<textarea name="caption" maxlength="2200" rows="3"></textarea></label><label>Thời gian đăng (GMT+7)<input type="datetime-local" name="when"></label><div class="actions"><button type="submit" value="schedule">Lên lịch</button><button class="primary" type="submit" value="now">Đăng ngay</button></div></form>')
+  const bufferChannels = store.buffer?.channels || []
+  const bufferReady = store.buffer?.mediaReady && video.type === 'video/mp4'
+  const available = bufferReady && bufferChannels.some(channel => !channel.unavailable)
+  const canSubmit = store.channels.length > 0 || available
+  const bufferOptions = Object.entries(platform).map(([key,label]) => {
+    const targets = bufferChannels.filter(channel => channel.platform === key)
+    return targets.length ? '<fieldset class="buffer-targets"><legend>' + label + '</legend>' + targets.map(channel => '<label><input type="checkbox" name="bufferChannels" value="' + escape(channel.id) + '"' + (!bufferReady || channel.unavailable ? ' disabled' : '') + '><span>' + escape(channel.name) + ' <small>· ' + escape(channel.workspace) + (channel.unavailable ? ' · ' + escape(channel.unavailable) : '') + '</small></span></label>').join('') + '</fieldset>' : ''
+  }).join('')
+  const bufferFields = bufferOptions ? '<h3>Kênh qua Buffer</h3>' + bufferOptions + '<label>Cách đăng qua Buffer<select name="bufferScheduling"><option value="automatic">Đăng tự động</option><option value="notification">Nhắc đăng thủ công</option></select></label><p>Video bạn chọn đăng qua Buffer sẽ được tải lên R2 bằng URL công khai.</p>' : ''
+  const suggestion = video.suggestedPost
+  const title = suggestion?.title || [...video.title].slice(0,100).join('')
+  const blocker = canSubmit ? '' : '<p>Clip đã chọn. Để đăng qua Buffer, cần kênh đã đồng bộ, cấu hình R2 và video MP4.</p><div class="actions"><button type="button" data-navigate="channels">Xem kết nối</button></div>'
+  const back = pickerQuery === undefined ? '' : '<div class="actions"><button type="button" id="back-to-video-picker">Đổi video</button></div>'
+  modal('Đăng hoặc hẹn giờ', back + '<p>' + escape(video.title) + '</p>' + blocker + '<form><div class="options">' + Object.entries(platform).map(([key,label]) => '<label><input type="checkbox" name="channels" value="' + key + '"' + (store.channels.includes(key) ? '' : ' disabled') + '>' + label + '</label>').join('') + '</div>' + bufferFields + '<label>Tiêu đề<input name="title" maxlength="100" required value="' + escape(title) + '"></label><label>Mô tả<textarea name="caption" maxlength="2200" rows="3">' + escape(suggestion?.description || '') + '</textarea></label><label>Hashtag<input name="hashtags" maxlength="370" placeholder="#ChuDe #Shorts" value="' + escape(suggestion?.hashtags.join(' ') || '') + '"></label><label>Thời gian đăng (GMT+7)<input type="datetime-local" name="when"></label><div class="actions"><button type="submit" value="schedule"' + (canSubmit ? '' : ' disabled') + '>Lên lịch</button><button class="primary" type="submit" value="now"' + (canSubmit ? '' : ' disabled') + '>Đăng ngay</button></div></form>')
+  if (pickerQuery !== undefined) $('#back-to-video-picker').onclick = () => pickScheduledVideo(pickerQuery)
   formAction(async (fields, action) => {
     const when = fields.get('when')
     if (action === 'schedule' && !when) throw new Error('Chọn ngày và giờ đăng.')
-    await post('/api/jobs', { videoId:id, channels:fields.getAll('channels'), caption:fields.get('caption'), when:action === 'schedule' ? when + ':00+07:00' : null })
+    await post('/api/jobs', { videoId:id, channels:fields.getAll('channels'), bufferChannels:fields.getAll('bufferChannels'), bufferScheduling:fields.get('bufferScheduling') || undefined, title:fields.get('title'), caption:fields.get('caption'), hashtags:fields.get('hashtags'), when:action === 'schedule' ? when + ':00+07:00' : null })
     dialog.close()
     await refresh()
     location.hash = 'schedule'
@@ -568,6 +677,9 @@ document.addEventListener('click', async event => {
       notice(error.message)
     }
   }
+  if ('pickVideo' in data) pickScheduledVideo()
+  if (data.quality) showSubtitleQuality(data.quality)
+  if (data.postSuggestions) showPostSuggestions(data.postSuggestions)
   if (data.publish) publish(data.publish)
   if ('close' in data) dialog.close()
   if ('upload' in data) $('#file').click()
@@ -605,6 +717,15 @@ document.addEventListener('click', async event => {
       render()
       notice('Đã ngắt kết nối.')
     } catch (error) { notice(error.message); button.disabled = false }
+  }
+  if ('bufferSync' in data) {
+    button.disabled = true
+    try {
+      const result = await post('/api/buffer/sync',{})
+      await refresh()
+      render()
+      notice('Đã đồng bộ ' + result.channels.length + ' kênh Buffer.')
+    } catch (error) { button.disabled = false; notice(error.message) }
   }
   if (data.job) {
     if (data.action === 'retry' && !window.confirm('Hãy kiểm tra kênh trước để tránh đăng trùng. Bạn muốn thử lại?')) return

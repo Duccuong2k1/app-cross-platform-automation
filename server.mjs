@@ -10,9 +10,11 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { defaultAspect,resolveAspect } from './video-formats.js'
 import { defaultPreset,resolveStyle } from './edit-styles.js'
-import { chooseHighlights } from './codex-shorts.mjs'
-import { analyzeSource } from './highlight-analysis.mjs'
+import { localMetadata,normalizeHashtags } from './clip-metadata.mjs'
+import { chooseHighlights,suggestPublishingMetadata } from './codex-shorts.mjs'
+import { analyzeSource,transcribe } from './highlight-analysis.mjs'
 import { renderHighlights } from './highlight-render.mjs'
+import { bufferEnabled,bufferMediaReady,listBufferChannels,uploadBufferMedia,createBufferPost,getBufferPost,cancelBufferPost } from './buffer-publish.mjs'
 import { createSocial } from './social.mjs'
 import { availableEditors, durationOf, planShorts, checkSegments, exportShorts } from './shorts.mjs'
 
@@ -25,8 +27,9 @@ const state = await readFile(database, 'utf8').then(JSON.parse, error => {
   return { videos: [], jobs: [] }
 })
 state.codexRuns ??= {}
+state.bufferUploads ??= {}
 for (const run of Object.values(state.codexRuns)) {
-  if (['analyzing','planning','exporting'].includes(run.stage)) {
+  if (['analyzing','planning','exporting','metadata'].includes(run.stage)) {
     run.stage = 'failed'
     run.message = 'Studio đã khởi động lại. Hãy thử tạo Shorts lại.'
   }
@@ -84,16 +87,54 @@ function titleOf(value) {
   return value.trim()
 }
 
+let bufferChannels = []
+let bufferSync
+function syncBuffer() {
+  bufferSync ??= listBufferChannels().then(channels => { bufferChannels = channels }).finally(() => { bufferSync = undefined })
+  return bufferSync
+}
+if (bufferEnabled) syncBuffer().catch(() => {})
+function applyBufferStatus(job,post) {
+  job.bufferPostId = post.id
+  const due = Date.parse(post.dueAt)
+  if (Number.isFinite(due)) job.when = due
+  if (post.status === 'sent') {
+    job.status = post.schedulingType === 'notification' && post.notificationStatus !== 'markedAsPublished' ? 'manual' : 'published'
+  } else if (post.status === 'error') {
+    job.status = 'failed'
+    job.error = 'Buffer không đăng được. Kiểm tra và thử lại bài hiện có trong Buffer.'
+  } else if (['draft','needs_approval'].includes(post.status)) job.status = 'approval'
+  else job.status = post.status === 'sending' ? 'bufferSending' : 'scheduled'
+  if (post.status !== 'error') delete job.error
+}
+
 let running = false
+let nextBufferPoll = 0
 async function runQueue() {
   if (running) return
   running = true
   try {
-    for (const job of state.jobs.filter(item => item.status === 'scheduled' && item.when <= Date.now())) {
+    for (const job of state.jobs.filter(item => item.status === 'scheduled' && (item.bufferChannelId ? !item.bufferPostId : item.when <= Date.now()))) {
       if (job.status !== 'scheduled') continue
       job.status = 'sending'
       await save()
       try {
+        if (job.bufferChannelId) {
+          if (!bufferEnabled || !bufferMediaReady) throw new Error('Chưa cấu hình Buffer và Cloudflare R2.')
+          if (!job.bufferImmediate && job.when <= Date.now()) throw new Error('Đã qua giờ hẹn. Tạo lịch mới.')
+          let url = state.bufferUploads[job.asset]
+          if (!url) {
+            url = await uploadBufferMedia(path.join(data,job.asset),job.asset)
+            state.bufferUploads[job.asset] = url
+            await save()
+          }
+          job.bufferCreateStarted = true
+          await save()
+          applyBufferStatus(job,await createBufferPost(job,url))
+          delete job.bufferCreateStarted
+          await save()
+          continue
+        }
         if (job.accountId) {
           const result = await social.publishYouTube(job)
           job.status = 'published'
@@ -128,8 +169,22 @@ async function runQueue() {
       } catch (error) {
         job.status = 'failed'
         job.error = error.message
+        if (error.rejected) delete job.bufferCreateStarted
+        if (job.bufferCreateStarted) job.error += ' Kiểm tra Buffer trước khi tạo lại để tránh bài trùng.'
       }
       await save()
+    }
+    if (bufferEnabled && Date.now() >= nextBufferPoll) {
+      nextBufferPoll = Date.now()+30000
+      for (const job of state.jobs.filter(item => item.bufferPostId && ['scheduled','bufferSending','manual','approval'].includes(item.status))) {
+        const previous = job.status
+        try {
+          const post = await getBufferPost(job.bufferPostId)
+          if (job.status !== previous) continue
+          applyBufferStatus(job,post)
+          if (job.status !== previous) await save()
+        } catch { /* Retain the last confirmed state if Buffer cannot be reached. */ }
+      }
     }
   } finally { running = false }
 }
@@ -182,8 +237,13 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' })
       return res.end(content)
     }
+    if (req.method === 'POST' && route === '/api/buffer/sync') {
+      if (!bufferEnabled) throw fail(400,'Chưa cấu hình Buffer API key.')
+      try { await syncBuffer() } catch (error) { throw fail(502,error.message) }
+      return send(res,{channels:bufferChannels})
+    }
     if (req.method === 'GET' && route === '/api/state') {
-      return send(res, { ...state, channels: keys.filter(canPublish), social: social.view(), editors: availableEditors })
+      return send(res, { ...state, channels: keys.filter(canPublish), social: social.view(), editors: availableEditors, buffer:{ enabled:bufferEnabled, mediaReady:bufferMediaReady, channels:bufferChannels } })
     }
     const oauth = /^\/oauth\/(yt|fb|tt|ig)\/(start|callback|disconnect)$/.exec(route)
     if (oauth) {
@@ -264,6 +324,9 @@ const server = http.createServer(async (req, res) => {
           await save()
           const mediaUrl = 'http://127.0.0.1:' + port + '/media/' + video.id
           const clips = await renderHighlights(segments,file,mediaUrl,data,aspect,preset,style)
+          run.stage = 'metadata'
+          await save()
+          await suggestPublishingMetadata({editor,shareMode},clips)
           state.videos.unshift(...clips)
           run.stage = 'done'
           run.count = clips.length
@@ -301,6 +364,35 @@ const server = http.createServer(async (req, res) => {
           throw error
         }
         return send(res, { clips }, 201)
+      } finally { editing.delete(video.id) }
+    }
+    const suggestions = /^\/api\/videos\/([a-f0-9-]+)\/post-suggestions$/.exec(route)
+    if (req.method === 'POST' && suggestions) {
+      const input = await body(req)
+      const video = state.videos.find(item => item.id === suggestions[1])
+      if (!video || deleting.has(video.id)) throw fail(404,'Không tìm thấy video.')
+      if (!['codex','claude-code'].includes(input.editor) || input.shareTranscript !== true) throw fail(400,'Chọn trợ lý và xác nhận phạm vi dữ liệu gửi đi.')
+      const topic = typeof input.topic === 'string' ? input.topic.trim() : ''
+      if (topic.length > 400) throw fail(400,'Chủ đề tối đa 400 ký tự.')
+      if (editing.has(video.id)) throw fail(409,'Video đang được xử lý.')
+      editing.add(video.id)
+      try {
+        const file = path.join(data,video.asset)
+        const duration = await durationOf(file)
+        const captions = await transcribe(file,data,0,Math.min(duration,180))
+        if (!captions.length && !topic) throw fail(422,'Chưa nhận dạng được lời thoại. Nhập chủ đề của video rồi thử lại.')
+        const keywords = video.subtitleQuality?.keywords || []
+        const draft = {
+          metadataContext:captions.map(cue=>cue.text).join(' ').slice(0,1800),
+          subtitleQuality:{keywords},
+          suggestedPost:localMetadata(video.title,captions,keywords)
+        }
+        try {
+          await suggestPublishingMetadata({editor:input.editor,shareMode:'content',topic,strict:true},[draft])
+        } catch (error) { throw fail(502,error.message) }
+        video.suggestedPost = draft.suggestedPost
+        await save()
+        return send(res,{suggestedPost:video.suggestedPost})
       } finally { editing.delete(video.id) }
     }
     const deletion = /^\/api\/videos\/([a-f0-9-]+)$/.exec(route)
@@ -364,19 +456,39 @@ const server = http.createServer(async (req, res) => {
       const input = await body(req)
       const video = state.videos.find(item => item.id === input.videoId)
       if (!video || deleting.has(video.id)) throw fail(404, 'Hãy tải video lên trước khi đăng.')
-      const caption = typeof input.caption === 'string' ? input.caption.trim() : ''
+      const postTitle = input.title === undefined ? video.title : titleOf(input.title)
+      const description = typeof input.caption === 'string' ? input.caption.trim() : ''
+      const hashtags = normalizeHashtags(input.hashtags)
+      const caption = [description,hashtags.join(' ')].filter(Boolean).join('\n\n')
       if (caption.length > 2200) throw fail(400, 'Mô tả vượt quá 2.200 ký tự.')
       const when = input.when === null ? Date.now() : Date.parse(input.when)
       if (!Number.isFinite(when) || when < Date.now() - 1000) throw fail(400, 'Chọn thời điểm trong tương lai.')
       const channels = Array.isArray(input.channels) ? [...new Set(input.channels)] : []
-      if (!channels.length || channels.some(channel => !canPublish(channel))) throw fail(400, 'Chọn ít nhất một kênh đã sẵn sàng đăng.')
-      if (channels.some(channel => state.jobs.some(job => job.videoId === video.id && job.channel === channel && ['scheduled', 'sending'].includes(job.status)))) {
+      const bufferIds = Array.isArray(input.bufferChannels) ? [...new Set(input.bufferChannels)] : []
+      const targets = bufferIds.map(id => bufferChannels.find(channel => channel.id === id))
+      if ((!channels.length && !targets.length) || channels.some(channel => !canPublish(channel)) || targets.some(target => !target || target.unavailable)) {
+        throw fail(400,'Chọn ít nhất một kênh sẵn sàng đăng.')
+      }
+      if (targets.length && (!bufferEnabled || !bufferMediaReady || video.type !== 'video/mp4')) {
+        throw fail(400,'Đăng qua Buffer cần cấu hình R2 và chọn video MP4.')
+      }
+      if (targets.length && !['automatic','notification'].includes(input.bufferScheduling ?? 'automatic')) throw fail(400,'Chế độ đăng Buffer không hợp lệ.')
+      if (targets.some(target => state.jobs.some(job => job.videoId === video.id && job.bufferChannelId === target.id &&
+        (job.bufferCreateStarted || ['scheduled','sending','bufferSending','approval','manual'].includes(job.status))))) {
+        throw fail(409,'Kênh Buffer này đã có bài đang xử lý hoặc chưa xác nhận. Kiểm tra lịch đăng trước khi tạo lại.')
+      }
+      if (channels.some(channel => state.jobs.some(job => job.videoId === video.id && job.channel === channel && !job.bufferChannelId && ['scheduled', 'sending'].includes(job.status)))) {
         throw fail(409, 'Video đã có lịch đang chạy trên ít nhất một kênh đã chọn.')
       }
       const jobs = channels.map(channel => ({
-        id: randomUUID(), videoId: video.id, asset: video.asset, type: video.type, title: video.title, caption, channel, when, status: 'scheduled',
+        id: randomUUID(), videoId: video.id, asset: video.asset, type: video.type, title: postTitle, caption, channel, when, status: 'scheduled',
         accountId: channel === 'yt' ? social.youtubeTarget() || undefined : undefined
       }))
+      jobs.push(...targets.map(target => ({
+        id:randomUUID(),videoId:video.id,asset:video.asset,type:video.type,title:postTitle,caption,
+        channel:target.platform,bufferChannelId:target.id,channelName:target.name,bufferWorkspace:target.workspace,
+        bufferImmediate:input.when === null,bufferScheduling:input.bufferScheduling ?? 'automatic',when,status:'scheduled'
+      })))
       state.jobs.push(...jobs)
       await save()
       return send(res, jobs, 201)
@@ -386,13 +498,39 @@ const server = http.createServer(async (req, res) => {
       const job = state.jobs.find(item => item.id === change[1])
       const cancel = change[2] === 'cancel'
       if (!job || job.status !== (cancel ? 'scheduled' : 'failed')) throw fail(409, 'Tác vụ đã thay đổi trạng thái.')
+      if (job.bufferChannelId) {
+        if (!cancel && (job.bufferPostId || job.bufferCreateStarted)) throw fail(409,'Hãy xử lý bài hiện có trong Buffer trước khi thử lại.')
+        if (!cancel && !state.videos.some(video => video.id === job.videoId && !deleting.has(video.id))) throw fail(404,'Video gốc đã bị xóa.')
+        if (!cancel && !job.bufferImmediate && job.when <= Date.now()) throw fail(409,'Đã qua giờ đăng. Hãy tạo lịch mới.')
+        if (!cancel && state.jobs.some(item => item !== job && item.videoId === job.videoId && item.bufferChannelId === job.bufferChannelId && ['scheduled','sending','bufferSending','approval','manual'].includes(item.status))) throw fail(409,'Đã có bài đang xử lý cho kênh này.')
+        if (cancel && job.bufferPostId) {
+          job.status = 'sending'
+          try {
+            const post = await getBufferPost(job.bufferPostId)
+            if (post.status !== 'scheduled') {
+              applyBufferStatus(job,post)
+              await save()
+              throw fail(409,'Bài Buffer đã đổi trạng thái. Hãy tải lại lịch.')
+            }
+            await cancelBufferPost(job.bufferPostId)
+          } catch (error) {
+            if (error.status) throw error
+            job.status = 'scheduled'
+            throw fail(502,error.message)
+          }
+        }
+        job.status = cancel ? 'canceled' : 'scheduled'
+        delete job.error
+        await save()
+        return send(res,job)
+      }
       if (!cancel && (deleting.has(job.videoId) || !state.videos.some(video => video.id === job.videoId))) {
         throw fail(404, 'Video gốc đã bị xóa.')
       }
       if (!cancel && (job.accountId ? social.youtubeTarget() !== job.accountId : !Object.hasOwn(connectors, job.channel))) {
         throw fail(400, 'Kênh đã thay đổi hoặc chưa sẵn sàng đăng.')
       }
-      if (!cancel && state.jobs.some(item => item.videoId === job.videoId && item.channel === job.channel && ['scheduled', 'sending'].includes(item.status))) {
+      if (!cancel && state.jobs.some(item => item.videoId === job.videoId && item.channel === job.channel && !item.bufferChannelId && ['scheduled', 'sending'].includes(item.status))) {
         throw fail(409, 'Kênh này đã có một lịch đang chạy cho video.')
       }
       job.status = cancel ? 'canceled' : 'scheduled'

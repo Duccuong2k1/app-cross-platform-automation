@@ -96,3 +96,26 @@ Cài Claude Code CLI chính thức trên máy chạy Studio và xác thực tron
 - **Thêm phụ đề và SKILL.md** cho phép gửi thêm trích đoạn phụ đề và nội dung Markdown được chọn để Claude Code biên tập theo ngữ cảnh.
 
 Studio dùng Claude Code để chọn đoạn và lên kế hoạch. Remotion dựng video trên máy. Tiến độ trên thẻ video hiển thị Claude Code, và clip hoàn chỉnh tự xuất hiện trong thư viện.
+
+## Đăng nhiều kênh với Buffer và Cloudflare R2
+
+Kết nối từng Page/tài khoản YouTube, Facebook, TikTok hoặc Instagram trong Buffer. Tạo API key ở Buffer và tạo một bucket Cloudflare R2 Standard dành riêng cho MP4 đã chọn đăng. Cấp quyền đọc/ghi thông qua token R2 giới hạn trong bucket này. Thêm Custom Domain công khai cho môi trường vận hành. Có thể dùng URL phát triển r2.dev để thử nghiệm. URL phải trỏ trực tiếp đến MP4 qua HTTPS, không yêu cầu đăng nhập và còn hoạt động khi Buffer đến giờ lấy video.
+
+Đặt các biến sau trên máy chạy server Clipflow. Giữ thông tin xác thực ngoài Git.
+
+| Biến | Nội dung |
+| --- | --- |
+| CLIPFLOW_BUFFER_API_KEY | API key của tài khoản Buffer |
+| CLIPFLOW_R2_ACCOUNT_ID | Cloudflare Account ID |
+| CLIPFLOW_R2_BUCKET | Tên bucket dành cho nội dung xuất bản |
+| CLIPFLOW_R2_ACCESS_KEY_ID | Access Key ID của token R2 |
+| CLIPFLOW_R2_SECRET_ACCESS_KEY | Secret Access Key của token R2 |
+| CLIPFLOW_R2_PUBLIC_URL | URL gốc HTTPS công khai của bucket |
+
+Khởi động lại Studio, mở **Kênh kết nối** và bấm **Đồng bộ kênh**. Trong **Đăng hoặc hẹn giờ**, chọn các kênh Buffer muốn đăng. Có thể chọn nhiều kênh của cùng nền tảng. Clipflow tải một bản MP4 lên R2 và tạo một bài riêng theo từng ID kênh. Vào **Lịch đăng** để xem trạng thái riêng. Các kênh yêu cầu thao tác thủ công có thể dùng chế độ nhắc đăng của Buffer.
+
+Giữ server chạy đến khi thấy lịch đã được Buffer nhận. Sau đó Buffer sẽ đăng theo lịch đã nhận, kể cả khi server Clipflow tắt, miễn URL R2 còn hoạt động. Bản MP4 trong bucket hiện được giữ lại. Nếu dọn file thủ công, chờ toàn bộ bài dùng file đó hoàn thành và xử lý hết các bài cần thử lại.
+
+### Vercel
+
+R2 cung cấp URL video cho Buffer. Clipflow hiện chạy dưới dạng tiến trình Node thường trực, lưu dữ liệu trong thư mục .data và dùng FFmpeg/Remotion/Codex hoặc Claude Code trên máy chạy server. Để vận hành qua Vercel, có thể đặt giao diện trên Vercel sau khi tách API. Đặt worker xử lý video, xử lý hàng đợi và lưu trữ trạng thái trên máy hiện tại, VPS hoặc dịch vụ container có ổ đĩa bền vững. Đối với truy cập ngoài localhost, bổ sung xác thực người dùng trước khi công khai máy chủ. Không đưa file video dung lượng lớn qua Vercel Functions.

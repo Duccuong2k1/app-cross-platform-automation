@@ -1,6 +1,10 @@
 import path from 'node:path'
 import { videoFormats } from './video-formats.js'
+import { localMetadata } from './clip-metadata.mjs'
+import { buildSalePops } from './sale-pops.js'
 import { displayCaptions } from './edit-styles.js'
+import { transcribe } from './highlight-analysis.mjs'
+import { assessCaptions, keywordFor } from './subtitle-quality.js'
 import { randomUUID } from 'node:crypto'
 import { access, stat, unlink } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
@@ -48,12 +52,27 @@ export async function renderHighlights(plan,file,source,data,aspect,preset,style
       const asset = id+'.mp4'
       const outputLocation = path.join(data,asset)
       const length = segment.end-segment.start
-      const inputProps = { ...size,source,start:segment.start,length,hook:segment.hook,captions:displayCaptions(segment.captions,preset),preset,style,peak:segment.peak,effect:segment.effect,reaction:segment.reaction }
+      const spoken = await transcribe(file,data,Math.round(segment.start*30)/30,length)
+      const words = spoken.length ? spoken : segment.captions
+      const suggestions = [...(segment.keywords || []),...String(segment.hook || '').split(/\s*\/\s*/u)]
+      const captions = words.filter(cue=>cue.start<length && cue.end>cue.start)
+        .map(cue=>({ ...cue,end:Math.min(cue.end,length) }))
+      const timedCaptions = displayCaptions(captions,preset).map(cue=>({
+        ...cue,keyword:preset==='postcard' || style.captionMode==='keyword' ? keywordFor(cue.text,suggestions) : ''
+      }))
+      const pops = preset==='saleV2' ? buildSalePops(timedCaptions,segment.keywords,length) : []
+      const inputProps = { ...size,source,start:segment.start,length,hook:segment.hook,captions:timedCaptions,pops,preset,style,peak:segment.peak,effect:segment.effect,reaction:segment.reaction }
       const clip = { id,asset,title:segment.title,type:'video/mp4',created:Date.now(),duration:length }
       clips.push(clip)
       const composition = await selectComposition({serveUrl,id:'ClipflowHighlight',inputProps,browserExecutable})
       await renderMedia({serveUrl,composition,codec:'h264',outputLocation,inputProps,browserExecutable,concurrency:2,logLevel:'error'})
       if (!(await stat(outputLocation)).size) throw Error('Empty output')
+      const heard = await transcribe(outputLocation,data,0,length)
+      clip.subtitleQuality = { ...assessCaptions(captions,heard),
+        keywords:[...new Set(timedCaptions.map(cue=>cue.keyword).filter(Boolean))].slice(0,15) }
+      const finishedCaptions = heard.length ? heard : captions
+      clip.suggestedPost = localMetadata(clip.title,finishedCaptions,clip.subtitleQuality.keywords)
+      clip.metadataContext = finishedCaptions.map(cue=>cue.text).join(' ').slice(0,1200)
     }
     return clips
   } catch (error) {

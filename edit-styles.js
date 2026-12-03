@@ -17,6 +17,12 @@ export const presets = {
     sampleHook:'SĂN DEAL / CỰC HỜI', sampleCaption:'ĐĂNG KÝ / NHẬN ƯU ĐÃI',
     guidance:'Theo style-keu-goi-mua-hang: chọn đoạn theo nhịp hook → giá trị hoặc sự kiện → sản phẩm/quà tặng → lời kêu gọi. Hook mint, chữ ngắn in hoa, dùng dấu / để tách tối đa hai dòng. Giữ con số và lời kêu gọi đúng nội dung gốc; không bịa giá, ngày, quà, số lượng hay độ khan hiếm. Ưu tiên nhịp nhanh và không che sản phẩm.',
     style:{ accent:'#5FF2D8', text:'#FFFFFF', background:'#0B4F4A', font:'sans', captionSize:42, captionPosition:20, captionMode:'keyword', effects:'lively', reactions:false }
+  },
+  saleV2: {
+    label:'Kêu gọi mua hàng V2', summary:'Chữ bật theo từ khóa · phụ đề trắng/vàng',
+    sampleHook:'SĂN DEAL / CỰC HỜI', sampleCaption:'Vải kaki dày dặn',
+    guidance:'Theo style-keu-goi-mua-hang-v2: chọn đoạn có lời thoại nêu lợi ích, chất liệu, số lượng, giá, quà hoặc CTA. Trả 5 cụm từ khóa ngắn chép đúng từ thoại để dùng xuyên suốt clip. Chỉ dùng giá, ngày, ưu đãi và độ khan hiếm có trong nguồn. Giữ hook mint ngắn, không dùng reaction.',
+    style:{ accent:'#FFE41C', text:'#FFFFFF', background:'#0B4F4A', font:'sans', captionSize:42, captionPosition:21, captionMode:'keyword', effects:'lively', reactions:false }
   }
 }
 
@@ -48,24 +54,30 @@ export function captionParts(text, style) {
 }
 
 export function displayCaptions(captions,preset) {
+  const charLimit = preset === 'postcard' ? 56 : 48
   return captions.flatMap(cue => {
-    const words=cue.text.split(/\s+/u)
-    const groups=[]
-    let group=[]
-    for (const word of words) {
-      if (group.length && (group.length >= (preset==='postcard'?10:7) || [...group,word].join(' ').length > (preset==='postcard'?56:42))) {
-        groups.push(group)
-        group=[]
-      }
-      group.push(word)
+    const words = cue.text.trim().match(/\S+/gu) || []
+    if (!words.length) return []
+    const weights = words.map(word => Math.max(2,Math.sqrt([...word].length)*2) + (/[.,!?;:]$/u.test(word)?1:0))
+    const total = weights.reduce((sum,weight)=>sum+weight,0)
+    const offset = (weight) => cue.start+(cue.end-cue.start)*weight/total
+    const groups = []
+    let elapsed = 0
+    let group = []
+    let chars = 0
+    function finish(end) {
+      groups.push({ start:group[0].at,end,text:group.map(word=>word.text).join(' '),words:group })
+      group = []
+      chars = 0
     }
-    if (group.length) groups.push(group)
-    let wordIndex=0
-    return groups.map(group => {
-      const start=cue.start+(cue.end-cue.start)*wordIndex/words.length
-      wordIndex+=group.length
-      const end=cue.start+(cue.end-cue.start)*wordIndex/words.length
-      return {start,end,text:group.join(' ')}
+    words.forEach((text,index)=>{
+      const at = offset(elapsed)
+      if (group.length && (group.length >= (preset === 'saleV2' ? 6 : 10) || chars+text.length+1 > charLimit)) finish(at)
+      group.push({text,at})
+      chars += text.length+1
+      elapsed += weights[index]
     })
+    if (group.length) finish(cue.end)
+    return groups
   })
 }

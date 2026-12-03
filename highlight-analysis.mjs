@@ -17,12 +17,12 @@ function captionsFrom(text) {
     if (!match) return []
     const start = seconds(match[1])
     const end = seconds(match[2])
-    const text = match[3].replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim().slice(0,170)
+    const text = match[3].replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim()
     return text && end > start ? [{start,end,text}] : []
   })
 }
 
-async function transcribe(file, data) {
+export async function transcribe(file, data, start = 0, duration = 3600) {
   const model = path.resolve(process.env.CLIPFLOW_WHISPER_MODEL || path.join(data,'ggml-tiny.bin'))
   const name = path.basename(model)
   if (!/^[\w.-]+\.bin$/i.test(name)) return []
@@ -31,8 +31,8 @@ async function transcribe(file, data) {
   try {
     await access(model)
     await execute(ffmpeg, [
-      '-nostdin','-v','error','-i',file,'-map','0:a:0','-vn','-t','3600',
-      '-af','whisper=model=' + name + ':queue=15:use_gpu=false:format=srt:destination=' + output,
+      '-nostdin','-v','error','-ss',String(start),'-i',file,'-map','0:a:0','-vn',
+      '-af','atrim=duration='+duration+',asetpts=PTS-STARTPTS,whisper=model=' + name + ':language=' + (/^[a-z]{2}$/.test(process.env.CLIPFLOW_WHISPER_LANGUAGE || '') ? process.env.CLIPFLOW_WHISPER_LANGUAGE : 'auto') + ':queue=15:use_gpu=false:format=srt:destination=' + output,
       '-f','null','-'
     ], {cwd:path.dirname(model),timeout:900000})
     return captionsFrom(await readFile(target,'utf8'))
