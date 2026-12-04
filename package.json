@@ -9,6 +9,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "3.1184.0",
     "@remotion/bundler": "4.0.548",
+    "@remotion/cli": "4.0.548",
     "@remotion/renderer": "4.0.548",
     "react": "19.3.1",
     "react-dom": "19.3.1",

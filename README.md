@@ -123,3 +123,13 @@ Giữ server chạy đến khi thấy lịch đã được Buffer nhận. Sau đ
 ### Vercel
 
 R2 cung cấp URL video cho Buffer. Clipflow hiện chạy dưới dạng tiến trình Node thường trực, lưu dữ liệu trong thư mục .data và dùng FFmpeg/Remotion/Codex hoặc Claude Code trên máy chạy server. Để vận hành qua Vercel, có thể đặt giao diện trên Vercel sau khi tách API. Đặt worker xử lý video, xử lý hàng đợi và lưu trữ trạng thái trên máy hiện tại, VPS hoặc dịch vụ container có ổ đĩa bền vững. Đối với truy cập ngoài localhost, bổ sung xác thực người dùng trước khi công khai máy chủ. Không đưa file video dung lượng lớn qua Vercel Functions.
+
+## Chỉnh trong Remotion
+
+Mặc định, **Chỉnh trong Remotion** cho phép chọn **Tự dựng bằng Codex** hoặc **Tự dựng bằng Claude Code**. Clipflow chọn đoạn theo preset và SKILL.md tùy chọn, dựng MP4, nghe lại phụ đề và đối chiếu kế hoạch với skill. Khi phát hiện điểm cần sửa, Studio thử dựng lại một lượt và giữ bản có ít vấn đề hơn. MP4 tự xuất hiện trong thư viện, kèm dự án Remotion có thể mở lại để chỉnh tiếp. Những vấn đề còn lại hiện trên thẻ video nguồn và mục **Kết quả phụ đề**. Chọn **Chỉnh tương tác** nếu muốn mở phiên trợ lý và Studio để tự duyệt.
+
+Trong **Thư viện video**, mở **Chỉnh sửa → Chỉnh trong Remotion**. Chọn Codex hoặc Claude Code, phong cách, tỷ lệ và đoạn nháp. Clipflow lưu dự án vào thư mục remotion-projects bên trong CLIPFLOW_DATA (mặc định là .data). Dự án có một bản sao video nguồn, phụ đề nếu Whisper nhận dạng được, composition.json để chỉnh thông số và EDIT-BRIEF.md để giao việc cho trợ lý.
+
+Trên Windows, **Tạo và mở dự án** mở terminal tương tác và Remotion Studio trên localhost. Nếu trình duyệt chặn tab mới, bấm **Xem Studio** trong cửa sổ dự án. Nếu terminal không mở được, chạy codex hoặc claude từ thư mục dự án và yêu cầu đọc EDIT-BRIEF.md. Có thể mở lại một phiên qua nút **Dự án Remotion** trong thư viện.
+
+Khi đã xem và duyệt clip, render bằng Remotion Studio với đích out/clip.mp4 hoặc chạy npm run render trong thư mục dự án. Sau đó bấm **Nhập MP4 vào thư viện** trong Clipflow. Khi di chuyển dự án sang máy khác, bỏ qua liên kết node_modules và chạy npm install trong thư mục dự án.

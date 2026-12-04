@@ -23,7 +23,7 @@ async function renderBundle() {
   }
   return bundled
 }
-async function originalSize(file) {
+export async function originalSize(file) {
   const { stdout } = await execute(process.env.FFPROBE_PATH || 'ffprobe',[
     '-v','error','-select_streams','v:0','-show_entries','stream=width,height:stream_side_data=rotation','-of','json',file
   ])
@@ -41,7 +41,7 @@ async function findChrome() {
   return access(chrome).then(()=>chrome,()=>undefined)
 }
 
-export async function renderHighlights(plan,file,source,data,aspect,preset,style,evidence) {
+export async function renderHighlights(plan,file,source,data,aspect,preset,style,evidence,retainProject=false) {
   const clips = []
   try {
     const { selectComposition,renderMedia } = await import('@remotion/renderer')
@@ -88,6 +88,7 @@ export async function renderHighlights(plan,file,source,data,aspect,preset,style
       const composition = await selectComposition({serveUrl,id:'ClipflowHighlight',inputProps,browserExecutable})
       await renderMedia({serveUrl,composition,codec:'h264',outputLocation,inputProps,browserExecutable,concurrency:2,logLevel:'error'})
       if (!(await stat(outputLocation)).size) throw Error('Empty output')
+      if (retainProject) clip.remotionProps=inputProps
       const heard = await transcribe(outputLocation,data,0,length)
       clip.subtitleQuality = { ...assessCaptions(captions,heard),
         keywords:[...new Set(timedCaptions.map(cue=>cue.keyword).filter(Boolean))].slice(0,15) }

@@ -11,10 +11,11 @@ import path from 'node:path'
 import { defaultAspect,resolveAspect } from './video-formats.js'
 import { defaultPreset,resolveStyle } from './edit-styles.js'
 import { localMetadata,normalizeHashtags } from './clip-metadata.mjs'
-import { chooseHighlights,suggestPublishingMetadata } from './codex-shorts.mjs'
+import { chooseHighlights,reviewRemotionEdits,suggestPublishingMetadata } from './codex-shorts.mjs'
 import { analyzeSource,transcribe } from './highlight-analysis.mjs'
 import { renderHighlights } from './highlight-render.mjs'
 import { bufferEnabled,bufferMediaReady,listBufferChannels,uploadBufferMedia,createBufferPost,getBufferPost,cancelBufferPost } from './buffer-publish.mjs'
+import { createRemotionProjects } from './remotion-projects.mjs'
 import { createSocial } from './social.mjs'
 import { availableEditors, durationOf, planShorts, checkSegments, exportShorts } from './shorts.mjs'
 
@@ -27,9 +28,10 @@ const state = await readFile(database, 'utf8').then(JSON.parse, error => {
   return { videos: [], jobs: [] }
 })
 state.codexRuns ??= {}
+state.remotionProjects ??= []
 state.bufferUploads ??= {}
 for (const run of Object.values(state.codexRuns)) {
-  if (['analyzing','planning','exporting','metadata'].includes(run.stage)) {
+  if (['analyzing','planning','exporting','reviewing','revising','metadata'].includes(run.stage)) {
     run.stage = 'failed'
     run.message = 'Studio đã khởi động lại. Hãy thử tạo Shorts lại.'
   }
@@ -219,6 +221,8 @@ const origins = [
   'http://127.0.0.1:' + port, 'http://localhost:' + port,
   ...Object.values(social.view()).filter(item => item.configured).map(item => new URL(item.redirect).origin)
 ]
+const remotionProjects = createRemotionProjects(root,data)
+const importsInProgress = new Set()
 const deleting = new Set()
 const editing = new Set()
 const allowedHosts = origins.map(origin => new URL(origin).host)
@@ -237,12 +241,59 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' })
       return res.end(content)
     }
+    if (req.method === 'POST' && route.startsWith('/api/remotion-projects')) {
+      if (!['http://localhost:'+port,'http://127.0.0.1:'+port].includes(req.headers.origin)) throw fail(403,'Mở Clipflow trên máy này để sử dụng Remotion.')
+      if (route === '/api/remotion-projects') {
+        const input = await body(req)
+        const video = state.videos.find(item=>item.id===input.videoId)
+        if (!video || deleting.has(video.id)) throw fail(404,'Không tìm thấy video.')
+        if (editing.has(video.id)) throw fail(409,'Video đang được xử lý.')
+        const preset=input.preset ?? defaultPreset
+        const aspect=resolveAspect(input.aspect,undefined,defaultAspect)
+        let style
+        try { style=resolveStyle(preset) } catch(error) { throw fail(400,error.message) }
+        editing.add(video.id)
+        try {
+          const project=await remotionProjects.create(video,{...input,preset,aspect,style})
+          state.remotionProjects.unshift(project)
+          await save()
+          return send(res,remotionProjects.describe(project),201)
+        } finally { editing.delete(video.id) }
+      }
+      const match=/^\/api\/remotion-projects\/([a-f0-9-]+)\/(info|studio|editor|import)$/.exec(route)
+      const project=match && state.remotionProjects.find(item=>item.id===match[1])
+      if (!project) throw fail(404,'Không tìm thấy dự án Remotion.')
+      const action=match[2]
+      if (action==='info') return send(res,remotionProjects.describe(project))
+      if (action==='studio') return send(res,{ url:await remotionProjects.openStudio(project) })
+      if (action==='editor') {
+        try { return send(res,{ opened:await remotionProjects.openEditor(project) }) }
+        catch { throw fail(502,'Không mở được terminal. Dùng lệnh trợ lý trong thư mục dự án.') }
+      }
+      if (importsInProgress.has(project.id)) throw fail(409,'Clip đang được nhập.')
+      importsInProgress.add(project.id)
+      try {
+        const clip=await remotionProjects.importOutput(project)
+        state.videos.unshift(clip)
+        try { await save() } catch(error) {
+          state.videos=state.videos.filter(item=>item!==clip)
+          await unlink(path.join(data,clip.asset)).catch(()=>{})
+          throw error
+        }
+        return send(res,clip,201)
+      } finally { importsInProgress.delete(project.id) }
+    }
+
     if (req.method === 'POST' && route === '/api/buffer/sync') {
       if (!bufferEnabled) throw fail(400,'Chưa cấu hình Buffer API key.')
       try { await syncBuffer() } catch (error) { throw fail(502,error.message) }
       return send(res,{channels:bufferChannels})
     }
     if (req.method === 'GET' && route === '/api/state') {
+      await Promise.all(state.videos.filter(video => video.size === undefined).map(async video => {
+        try { video.size = (await stat(path.join(data,video.asset))).size }
+        catch (error) { if (error.code !== 'ENOENT') throw error }
+      }))
       return send(res, { ...state, channels: keys.filter(canPublish), social: social.view(), editors: availableEditors, buffer:{ enabled:bufferEnabled, mediaReady:bufferMediaReady, channels:bufferChannels } })
     }
     const oauth = /^\/oauth\/(yt|fb|tt|ig)\/(start|callback|disconnect)$/.exec(route)
@@ -315,33 +366,71 @@ const server = http.createServer(async (req, res) => {
       if (typeof skill !== 'string' || Buffer.byteLength(skill,'utf8') > 20000) throw fail(400, 'SKILL.md tối đa 20 KB.')
       try { style = resolveStyle(preset,input.styleOverrides) } catch (error) { throw fail(400,error.message) }
       editing.add(video.id)
+      const keepProject = input.keepRemotionProject === true
       const run = { stage:'analyzing',preset,editor,shareMode }
       state.codexRuns[video.id] = run
       void (async () => {
+        let clips = []
+        const projects = []
+        const discard = list=>Promise.allSettled(list.map(clip=>unlink(path.join(data,clip.asset))))
         try {
           await save()
           const file = path.join(data,video.asset)
           const duration = await durationOf(file)
           const analysis = await analyzeSource(file,data,duration)
-          run.stage = 'planning'
-          await save()
-          const segments = await chooseHighlights({ ...input,preset,skill,editor,shareMode },video,duration,analysis)
-          run.stage = 'exporting'
-          await save()
+          const settings={ ...input,preset,skill,editor,shareMode }
           const mediaUrl = 'http://127.0.0.1:' + port + '/media/' + video.id
-          const clips = await renderHighlights(segments,file,mediaUrl,data,aspect,preset,style,evidence)
+          async function renderPass(revision) {
+            run.stage = revision ? 'revising' : 'planning'
+            await save()
+            const segments = await chooseHighlights({...settings,revision},video,duration,analysis)
+            run.stage = 'exporting'
+            await save()
+            return renderHighlights(segments,file,mediaUrl,data,aspect,preset,style,evidence,keepProject)
+          }
+          async function review(pass) {
+            run.stage = 'reviewing'
+            await save()
+            return reviewRemotionEdits(settings,pass)
+          }
+          clips = await renderPass()
+          if (keepProject) {
+            let issues = await review(clips)
+            if (issues.some(issue=>issue.index>=0)) {
+              let revised = []
+              try {
+                revised = await renderPass(issues.filter(issue=>issue.index>=0))
+                const updatedIssues = await review(revised)
+                if (updatedIssues.length < issues.length) {
+                  await discard(clips)
+                  clips = revised
+                  revised = []
+                  issues = updatedIssues
+                }
+              } catch {
+                run.message = 'Không hoàn tất lượt dựng lại. Clipflow giữ bản dựng đã có.'
+              } finally { await discard(revised) }
+            }
+            if (issues.length) run.message = [run.message,'Bản dựng cần xem lại.',...issues.slice(0,3).map(issue=>issue.message)].filter(Boolean).join(' ')
+            for(const [index,clip] of clips.entries()) {
+              clip.remotionReview = issues.filter(issue=>issue.index===index||issue.index===-1).map(issue=>issue.message)
+              const project = await remotionProjects.writeProject(video,{editor,preset,props:clip.remotionProps,clip,skill})
+              delete clip.remotionProps
+              projects.push(project)
+            }
+          }
           run.stage = 'metadata'
           await save()
           await suggestPublishingMetadata({editor,shareMode},clips)
+          state.remotionProjects.unshift(...projects)
           state.videos.unshift(...clips)
           run.stage = 'done'
           run.count = clips.length
-          try { await save() } catch (error) {
-            state.videos = state.videos.filter(item => !clips.includes(item))
-            await Promise.allSettled(clips.map(clip => unlink(path.join(data,clip.asset))))
-            throw error
-          }
+          await save()
         } catch (error) {
+          state.remotionProjects = state.remotionProjects.filter(item=>!projects.includes(item))
+          state.videos=state.videos.filter(item=>!clips.includes(item))
+          await discard(clips)
           run.stage = 'failed'
           run.message = error.message
           await save().catch(console.error)
